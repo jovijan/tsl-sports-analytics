@@ -6,7 +6,7 @@ import {
 } from './config.js';
 import {
   fetchAllTodayMatches,
-  fetchYesterdayCompletedMatches,
+  fetchCompletedMatchesYesterdayAndToday,
 } from './dataFetcher.js';
 import { generateAiParlays, predictMatch } from './predictionEngine.js';
 import {
@@ -95,11 +95,97 @@ export function archivePreMatchPredictions(state) {
   }
 }
 
-// Evaluate and settle yesterday's real completed games from ESPN (overall + independent per sport)
-export async function settleYesterdayResults(state) {
-  const completed = await fetchYesterdayCompletedMatches();
-  const settledMatches = [];
+// Evaluate a single completed match against archived pre-match prediction (or baseline evaluation)
+function evaluateCompletedMatch(m, state) {
+  const archived = state.predictionArchive?.[m.id] || null;
+  let pred;
+  let marketOdds;
+  let predictionSource;
 
+  if (archived && archived.prediction && archived.tsl) {
+    pred = archived.prediction;
+    marketOdds = archived.tsl;
+    predictionSource = 'actual_prematch';
+  } else {
+    const pseudoMatch = {
+      ...m,
+      tslMeta: {
+        isSingle: true,
+        isLiveEligible: true,
+        minLegs: 1,
+        threeWay: ALLOWED_SPORTS[m.sportId].threeWayMoneyline,
+      },
+      playerIntel: { injuries: [], predictor: null },
+    };
+    pred = predictMatch(pseudoMatch, state.model);
+    marketOdds = m.tsl;
+    predictionSource = 'baseline_eval';
+  }
+
+  const rec = pred.recommended;
+
+  // Settle recommended market accurately against real final score using pre-match lines/odds
+  let isHit = false;
+  let isPush = false;
+
+  if (rec.marketKey === 'moneyline') {
+    isHit = rec.side === m.actualOutcome;
+  } else if (rec.marketKey === 'spread') {
+    const adj =
+      rec.side === 'home'
+        ? m.home.score + marketOdds.spread.homeLine - m.away.score
+        : m.away.score + marketOdds.spread.awayLine - m.home.score;
+    if (adj === 0) isPush = true;
+    else isHit = adj > 0;
+  } else if (rec.marketKey === 'total') {
+    if (m.totalScore === marketOdds.total.line) isPush = true;
+    else if (rec.side === 'over') isHit = m.totalScore > marketOdds.total.line;
+    else isHit = m.totalScore < marketOdds.total.line;
+  }
+
+  const factorResults = (pred.factors || []).map((f) => ({
+    id: f.id,
+    correct:
+      m.actualOutcome === 'draw'
+        ? Math.abs(f.homeProb - f.awayProb) < 8
+        : f.lean === m.actualOutcome,
+  }));
+
+  const settledMatch = {
+    id: m.id,
+    eventCode: m.eventCode,
+    sportId: m.sportId,
+    sportZh: m.sportZh,
+    leagueZh: m.leagueZh,
+    date: m.date,
+    resultBucket: m.resultBucket || 'yesterday',
+    startTime: m.startTime,
+    startTimeTaipei: m.startTimeTaipei,
+    statusDetail: m.statusDetail || 'Final',
+    away: m.away,
+    home: m.home,
+    actualOutcome: m.actualOutcome,
+    finalScoreText: m.finalScoreText || `${m.away.score} : ${m.home.score}`,
+    predictedPick: `${rec.market} · ${rec.shortLabel}`,
+    predictedOdds: rec.odds,
+    predictedProb: rec.winProb,
+    confidenceTier: pred.confidenceTier,
+    predictionSource,
+    result: isPush ? 'push' : isHit ? 'hit' : 'miss',
+    profitUnit: isPush ? 0 : isHit ? +(rec.odds - 1).toFixed(2) : -1.0,
+  };
+
+  return {
+    settledMatch,
+    isHit,
+    isPush,
+    odds: rec.odds,
+    predictionSource,
+    factorResults,
+  };
+}
+
+function aggregateEvaluatedMatches(evaluatedList) {
   const sportStats = {};
   const factorStatsBySport = {};
   for (const sId of ALLOWED_SPORT_IDS) {
@@ -134,100 +220,31 @@ export async function settleYesterdayResults(state) {
   let actualPrematchCount = 0;
   let baselineEvalCount = 0;
 
-  for (const m of completed) {
-    const archived = state.predictionArchive?.[m.id] || null;
-    let pred;
-    let marketOdds;
-    let predictionSource;
+  for (const ev of evaluatedList) {
+    const sId = ev.settledMatch.sportId;
+    if (ev.predictionSource === 'actual_prematch') actualPrematchCount += 1;
+    else baselineEvalCount += 1;
 
-    if (archived && archived.prediction && archived.tsl) {
-      pred = archived.prediction;
-      marketOdds = archived.tsl;
-      predictionSource = 'actual_prematch';
-      actualPrematchCount += 1;
-    } else {
-      const pseudoMatch = {
-        ...m,
-        tslMeta: {
-          isSingle: true,
-          isLiveEligible: true,
-          minLegs: 1,
-          threeWay: ALLOWED_SPORTS[m.sportId].threeWayMoneyline,
-        },
-        playerIntel: { injuries: [], predictor: null },
-      };
-      pred = predictMatch(pseudoMatch, state.model);
-      marketOdds = m.tsl;
-      predictionSource = 'baseline_eval';
-      baselineEvalCount += 1;
-    }
-
-    const rec = pred.recommended;
-
-    // Settle recommended market accurately against real final score using pre-match lines/odds
-    let isHit = false;
-    let isPush = false;
-
-    if (rec.marketKey === 'moneyline') {
-      isHit = rec.side === m.actualOutcome;
-    } else if (rec.marketKey === 'spread') {
-      const adj =
-        rec.side === 'home'
-          ? m.home.score + marketOdds.spread.homeLine - m.away.score
-          : m.away.score + marketOdds.spread.awayLine - m.home.score;
-      if (adj === 0) isPush = true;
-      else isHit = adj > 0;
-    } else if (rec.marketKey === 'total') {
-      if (m.totalScore === marketOdds.total.line) isPush = true;
-      else if (rec.side === 'over') isHit = m.totalScore > marketOdds.total.line;
-      else isHit = m.totalScore < marketOdds.total.line;
-    }
-
-    // Track moneyline accuracy per factor (both overall and per sport for independent daily adjustment)
-    for (const f of pred.factors) {
-      factorStats[f.id].total += 1;
-      const sportF = factorStatsBySport[m.sportId]?.[f.id];
+    for (const fr of ev.factorResults) {
+      if (!factorStats[fr.id]) continue;
+      factorStats[fr.id].total += 1;
+      const sportF = factorStatsBySport[sId]?.[fr.id];
       if (sportF) sportF.total += 1;
-
-      const factorCorrect =
-        m.actualOutcome === 'draw'
-          ? Math.abs(f.homeProb - f.awayProb) < 8
-          : f.lean === m.actualOutcome;
-      if (factorCorrect) {
-        factorStats[f.id].hits += 1;
+      if (fr.correct) {
+        factorStats[fr.id].hits += 1;
         if (sportF) sportF.hits += 1;
       }
     }
 
-    if (!isPush) {
-      sportStats[m.sportId].total += 1;
+    if (!ev.isPush) {
+      if (sportStats[sId]) sportStats[sId].total += 1;
       totalStakeUnits += 1;
-      if (isHit) {
+      if (ev.isHit) {
         totalHits += 1;
-        sportStats[m.sportId].hits += 1;
-        totalReturnUnits += rec.odds;
+        if (sportStats[sId]) sportStats[sId].hits += 1;
+        totalReturnUnits += ev.odds;
       }
     }
-
-    settledMatches.push({
-      id: m.id,
-      eventCode: m.eventCode,
-      sportId: m.sportId,
-      sportZh: m.sportZh,
-      leagueZh: m.leagueZh,
-      startTimeTaipei: m.startTimeTaipei,
-      away: m.away,
-      home: m.home,
-      actualOutcome: m.actualOutcome,
-      finalScoreText: `${m.away.score} : ${m.home.score}`,
-      predictedPick: `${rec.market} · ${rec.shortLabel}`,
-      predictedOdds: rec.odds,
-      predictedProb: rec.winProb,
-      confidenceTier: pred.confidenceTier,
-      predictionSource,
-      result: isPush ? 'push' : isHit ? 'hit' : 'miss',
-      profitUnit: isPush ? 0 : isHit ? +(rec.odds - 1).toFixed(2) : -1.0,
-    });
   }
 
   const byFactorBySport = {};
@@ -252,16 +269,14 @@ export async function settleYesterdayResults(state) {
   const overallAccuracy = settledCount > 0 ? +((totalHits / settledCount) * 100).toFixed(1) : 0;
   const roi = settledCount > 0 ? +(((totalReturnUnits - totalStakeUnits) / totalStakeUnits) * 100).toFixed(1) : 0;
 
-  state.yesterday = {
-    date: getTaipeiDateString(-1),
-    settledAt: getTaipeiTimeLabel(new Date()),
-    matches: settledMatches,
+  return {
+    matches: evaluatedList.map((e) => e.settledMatch),
     summary: {
-      totalMatches: settledMatches.length,
+      totalMatches: evaluatedList.length,
       settledCount,
       hits: totalHits,
       misses: settledCount - totalHits,
-      pushes: settledMatches.length - settledCount,
+      pushes: evaluatedList.length - settledCount,
       accuracy: overallAccuracy,
       roi,
       netProfitUnits: +(totalReturnUnits - totalStakeUnits).toFixed(2),
@@ -270,6 +285,38 @@ export async function settleYesterdayResults(state) {
       bySport: Object.values(sportStats),
       byFactor: Object.values(factorStats),
       byFactorBySport,
+    },
+  };
+}
+
+// Evaluate and settle BOTH yesterday's completed games AND today's already-finished games from ESPN.
+// NOTE: `state.yesterday.summary` & `state.yesterday.matches` remain strictly yesterday-only
+// so daily 00:00 per-sport weight adjustments ONLY use complete yesterday results once per day.
+export async function settleYesterdayResults(state) {
+  const { yesterdayDate, todayDate, yesterdayMatches, todayMatches } =
+    await fetchCompletedMatchesYesterdayAndToday();
+
+  const yesterdayEval = yesterdayMatches.map((m) => evaluateCompletedMatch(m, state));
+  const todayEval = todayMatches.map((m) => evaluateCompletedMatch(m, state));
+
+  const yesterdayAgg = aggregateEvaluatedMatches(yesterdayEval);
+  const todayAgg = aggregateEvaluatedMatches(todayEval);
+  const combinedAgg = aggregateEvaluatedMatches([...todayEval, ...yesterdayEval]);
+
+  state.yesterday = {
+    date: yesterdayDate,
+    todayDate,
+    settledAt: getTaipeiTimeLabel(new Date()),
+    matches: yesterdayAgg.matches,
+    summary: yesterdayAgg.summary,
+    todayFinished: {
+      date: todayDate,
+      matches: todayAgg.matches,
+      summary: todayAgg.summary,
+    },
+    combined: {
+      matches: combinedAgg.matches,
+      summary: combinedAgg.summary,
     },
   };
 
@@ -578,8 +625,9 @@ export function recomputeAllPredictions(state) {
   archivePreMatchPredictions(state);
 }
 
-// Periodic live data sync: updates direct international bookmaker odds (Bet365 / DraftKings), detects changes, recalculates predictions
-export async function syncLiveDataAndPredictions(state) {
+// Periodic live data sync: updates direct international bookmaker odds (Bet365 / Unibet / DraftKings),
+// detects changes, recalculates predictions, and refreshes yesterday + today's finished match results.
+export async function syncLiveDataAndPredictions(state, { skipCompletedRefresh = false } = {}) {
   const prevById = new Map((state.matches || []).map((m) => [m.id, m]));
   const fetched = await fetchAllTodayMatches(state.matches, state.tslOverrides);
 
@@ -675,6 +723,14 @@ export async function syncLiveDataAndPredictions(state) {
     syncCount: (state.syncStatus?.syncCount || 0) + 1,
   };
 
+  if (!skipCompletedRefresh) {
+    try {
+      await settleYesterdayResults(state);
+    } catch (err) {
+      console.error('[RollingEngine] Completed results refresh warning:', err.message);
+    }
+  }
+
   saveState(state);
   return state;
 }
@@ -684,7 +740,7 @@ export async function runDailyMidnightCycle(state, triggerLabel = '每日 00:00 
   console.log(`[RollingEngine] Running daily 00:00 per-sport cycle (${triggerLabel})...`);
   await settleYesterdayResults(state);
   const logEntry = applyRollingAdjustment(state, triggerLabel);
-  await syncLiveDataAndPredictions(state);
+  await syncLiveDataAndPredictions(state, { skipCompletedRefresh: true });
   saveState(state);
   return {
     yesterday: state.yesterday,

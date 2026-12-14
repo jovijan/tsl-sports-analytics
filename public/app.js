@@ -6,6 +6,7 @@ const appState = {
   activeTab: 'coupons',
   selectedSport: 'all',
   selectedModelSport: 'basketball',
+  selectedYesterdayScope: 'combined',
   selectedYesterdayFactorSport: 'all',
   singleOnly: false,
   posEvOnly: false,
@@ -177,7 +178,9 @@ function renderKpiStrip() {
   );
   const topFactor = appState.data.factorMeta[topFactorId];
   const sportEpochInfo = isSingleSportSelected ? model.sportEpochs?.[appState.selectedSport] : null;
-  const ySum = yesterday?.summary;
+  const combSum = yesterday?.combined?.summary || yesterday?.summary;
+  const yCount = yesterday?.summary?.totalMatches ?? 0;
+  const tFinCount = yesterday?.todayFinished?.summary?.totalMatches ?? 0;
 
   document.getElementById('kpi-strip').innerHTML = `
     <div class="kpi-item">
@@ -186,9 +189,9 @@ function renderKpiStrip() {
       <div class="kpi-sub">單場可買 ${matches.filter((m) => m.tslMeta.isSingle).length} 場 · 須串關 ${matches.filter((m) => !m.tslMeta.isSingle).length} 場</div>
     </div>
     <div class="kpi-item">
-      <div class="kpi-label"><span>昨日賽事準確率</span><span class="mono">${esc(yesterday?.date || '')}</span></div>
-      <div class="kpi-value tabular" style="color:var(--brand-emerald)">${ySum ? `${ySum.accuracy}%` : '--'}</div>
-      <div class="kpi-sub">${ySum ? `命中 ${ySum.hits}/${ySum.settledCount} 場 · 模擬 ROI ${ySum.roi >= 0 ? '+' : ''}${ySum.roi}%` : '等待首次結算'}</div>
+      <div class="kpi-label"><span>昨日與今日已結束準確率</span><span class="mono">昨 ${yCount} · 今 ${tFinCount}</span></div>
+      <div class="kpi-value tabular" style="color:var(--brand-emerald)">${combSum ? `${combSum.accuracy}%` : '--'}</div>
+      <div class="kpi-sub">${combSum ? `命中 ${combSum.hits}/${combSum.settledCount} 場 · 模擬 ROI ${combSum.roi >= 0 ? '+' : ''}${combSum.roi}%` : '等待首次結算'}</div>
     </div>
     <div class="kpi-item">
       <div class="kpi-label"><span>今日強推 / 正期望值</span><span class="mono">+EV 篩選</span></div>
@@ -885,51 +888,148 @@ function renderParlaySlip() {
   }
 }
 
-// --- TAB 2: Yesterday Results & Accuracy ---
+// --- TAB 2: Yesterday & Today Finished Results & Accuracy ---
 function renderYesterdayTab() {
   const y = appState.data.yesterday;
   if (!y || !y.summary) return;
-  const s = y.summary;
-  const { allowedSports, model, factorMeta } = appState.data;
+  const { allowedSports, model, factorMeta, todayDate } = appState.data;
+
+  const yDate = y.date || appState.data.yesterdayDate || '--';
+  const tDate = y.todayDate || todayDate || '--';
+
+  const yesterdayView = {
+    matches: y.matches || [],
+    summary: y.summary,
+  };
+  const todayView = y.todayFinished || {
+    date: tDate,
+    matches: [],
+    summary: {
+      totalMatches: 0,
+      settledCount: 0,
+      hits: 0,
+      misses: 0,
+      pushes: 0,
+      accuracy: 0,
+      roi: 0,
+      netProfitUnits: 0,
+      actualPrematchCount: 0,
+      baselineEvalCount: 0,
+      bySport: SPORT_ORDER.map((sId) => ({
+        sportId: sId,
+        sportZh: allowedSports[sId].nameZh,
+        total: 0,
+        hits: 0,
+        accuracy: null,
+        byFactor: [],
+      })),
+      byFactor: FACTOR_ORDER.map((fId) => ({
+        id: fId,
+        nameZh: factorMeta[fId].nameZh,
+        total: 0,
+        hits: 0,
+        accuracy: 50.0,
+      })),
+      byFactorBySport: {},
+    },
+  };
+  const combinedView = y.combined || yesterdayView;
+
+  const scope = ['combined', 'today', 'yesterday'].includes(appState.selectedYesterdayScope)
+    ? appState.selectedYesterdayScope
+    : 'combined';
+  appState.selectedYesterdayScope = scope;
+
+  const activeView =
+    scope === 'today' ? todayView : scope === 'yesterday' ? yesterdayView : combinedView;
+  const s = activeView.summary;
+  const activeMatches = activeView.matches || [];
+
+  const scopeLabel =
+    scope === 'today'
+      ? `今日已結束 (${tDate})`
+      : scope === 'yesterday'
+        ? `昨日結果 (${yDate})`
+        : `昨日 (${yDate}) ＋ 今日已結束 (${tDate})`;
+
+  const scopePillsEl = document.getElementById('yesterday-scope-pills');
+  if (scopePillsEl) {
+    const scopeOptions = [
+      { id: 'combined', label: `全部：昨日＋今日已結束 (${combinedView.summary.totalMatches} 場)` },
+      { id: 'today', label: `今日已結束 ${tDate} (${todayView.summary.totalMatches} 場)` },
+      { id: 'yesterday', label: `昨日結果 ${yDate} (${yesterdayView.summary.totalMatches} 場 · 調參基準)` },
+    ];
+    scopePillsEl.innerHTML = scopeOptions
+      .map(
+        (opt) => `
+        <button type="button" class="sub-sport-pill ${scope === opt.id ? 'active' : ''}" data-y-scope="${opt.id}">
+          ${esc(opt.label)}
+        </button>
+      `
+      )
+      .join('');
+    scopePillsEl.querySelectorAll('[data-y-scope]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        appState.selectedYesterdayScope = btn.dataset.yScope;
+        renderYesterdayTab();
+      });
+    });
+  }
 
   const srcLabel =
     (s.actualPrematchCount || 0) > 0
-      ? `實際賽前預測 ${s.actualPrematchCount} 場${s.baselineEvalCount ? ` / 基準回溯 ${s.baselineEvalCount} 場` : ''}`
-      : '首日基準回溯結算（今日賽前預測已封存，明日起全面採實際預測結算）';
-  document.getElementById('yesterday-meta').textContent = `結算基準日：${y.date} · 最近結算時間：${y.settledAt || '--'} (台北時間) · ${srcLabel}`;
+      ? `實際賽前封存預測 ${s.actualPrematchCount} 場${s.baselineEvalCount ? ` / 基準回溯 ${s.baselineEvalCount} 場` : ''}`
+      : '基準回溯結算（今日賽前預測已封存，完賽即自動改採實際賽前預測核對）';
+  document.getElementById('yesterday-meta').textContent = `統計區間：${scopeLabel} · 最近更新：${y.settledAt || '--'} (台北時間) · ${srcLabel}`;
+
+  const kpiPrefix = scope === 'today' ? '今日已完賽' : scope === 'yesterday' ? '昨日完賽' : '昨＋今已完賽';
+  const kpiDateTag = scope === 'today' ? tDate : scope === 'yesterday' ? yDate : `${yDate.slice(5)} ~ ${tDate.slice(5)}`;
+  const bestF = [...(s.byFactor || [])].sort((a, b) => (b.accuracy ?? 0) - (a.accuracy ?? 0))[0];
 
   document.getElementById('yesterday-kpis').innerHTML = `
     <div class="kpi-item">
-      <div class="kpi-label"><span>昨日完賽總結算</span><span class="mono">${esc(y.date)}</span></div>
+      <div class="kpi-label"><span>${kpiPrefix}總結算</span><span class="mono">${esc(kpiDateTag)}</span></div>
       <div class="kpi-value tabular">${s.totalMatches} 場</div>
       <div class="kpi-sub">命中 ${s.hits} · 未命中 ${s.misses} · 走盤 ${s.pushes}</div>
     </div>
     <div class="kpi-item">
-      <div class="kpi-label"><span>昨日整體預測準確率</span><span class="mono">HIT RATE</span></div>
-      <div class="kpi-value tabular" style="color:var(--brand-emerald)">${s.accuracy}%</div>
+      <div class="kpi-label"><span>${kpiPrefix}整體準確率</span><span class="mono">HIT RATE</span></div>
+      <div class="kpi-value tabular" style="color:var(--brand-emerald)">${s.settledCount > 0 ? `${s.accuracy}%` : '--'}</div>
       <div class="kpi-sub">已排除走盤場次 (${s.settledCount} 場有效)</div>
     </div>
     <div class="kpi-item">
       <div class="kpi-label"><span>均注模擬投資報酬率</span><span class="mono">ROI</span></div>
-      <div class="kpi-value tabular" style="color:${s.roi >= 0 ? 'var(--brand-emerald)' : 'var(--brand-crimson)'}">${s.roi >= 0 ? '+' : ''}${s.roi}%</div>
+      <div class="kpi-value tabular" style="color:${s.roi >= 0 ? 'var(--brand-emerald)' : 'var(--brand-crimson)'}">${s.settledCount > 0 ? `${s.roi >= 0 ? '+' : ''}${s.roi}%` : '--'}</div>
       <div class="kpi-sub">單注淨損益 ${s.netProfitUnits >= 0 ? '+' : ''}${s.netProfitUnits} 單位</div>
     </div>
     <div class="kpi-item">
-      <div class="kpi-label"><span>昨日最強預測因子</span><span class="mono">ATTRIBUTION</span></div>
-      ${(() => {
-        const bestF = [...s.byFactor].sort((a, b) => b.accuracy - a.accuracy)[0];
-        return `<div class="kpi-value" style="font-size:1.3rem">${esc(bestF.nameZh)}</div><div class="kpi-sub mono">單項準確率 ${bestF.accuracy}% (${bestF.hits}/${bestF.total})</div>`;
-      })()}
+      <div class="kpi-label"><span>區間最強預測因子</span><span class="mono">ATTRIBUTION</span></div>
+      ${
+        bestF && bestF.total > 0
+          ? `<div class="kpi-value" style="font-size:1.3rem">${esc(bestF.nameZh)}</div><div class="kpi-sub mono">單項準確率 ${bestF.accuracy}% (${bestF.hits}/${bestF.total})</div>`
+          : `<div class="kpi-value" style="font-size:1.2rem;color:var(--ink-muted)">尚無完賽</div><div class="kpi-sub mono">待比賽結束自動統計</div>`
+      }
     </div>
   `;
 
-  document.getElementById('yesterday-sport-bars').innerHTML = s.bySport
+  const sportTitleEl = document.getElementById('yesterday-sport-bars-title');
+  if (sportTitleEl) {
+    sportTitleEl.textContent =
+      scope === 'today'
+        ? '五大球種今日已結束命中率'
+        : scope === 'yesterday'
+          ? '五大球種昨日命中率'
+          : '五大球種命中率（昨日＋今日已結束）';
+  }
+
+  const emptySportText = scope === 'today' ? '今日尚無完賽' : '區間無完賽/休賽期';
+  document.getElementById('yesterday-sport-bars').innerHTML = (s.bySport || [])
     .map(
       (sp) => `
       <div class="bar-row">
         <div class="bar-head">
           <span>${esc(sp.sportZh)}</span>
-          <span class="mono">${sp.total > 0 ? `${sp.accuracy}% (${sp.hits}/${sp.total})` : '昨日無完賽/休賽期'}</span>
+          <span class="mono">${sp.total > 0 ? `${sp.accuracy}% (${sp.hits}/${sp.total})` : emptySportText}</span>
         </div>
         <div class="bar-track">
           <div class="bar-fill" style="width:${sp.accuracy ?? 0}%;background:var(--brand-emerald)"></div>
@@ -970,11 +1070,15 @@ function renderYesterdayTab() {
       : s.byFactor;
   const factorWeights =
     selFSport !== 'all' ? getSportWeightsFromModel(model, selFSport) : model.weights;
-  const hasSportFactorData = factorList.some((f) => (f.total || 0) > 0);
+  const hasSportFactorData = (factorList || []).some((f) => (f.total || 0) > 0);
 
-  document.getElementById('yesterday-factor-bars').innerHTML = !hasSportFactorData && selFSport !== 'all'
+  document.getElementById('yesterday-factor-bars').innerHTML = !hasSportFactorData
     ? `<div style="padding:14px;background:var(--bg-canvas);border-radius:6px;font-size:0.82rem;color:var(--ink-secondary)">
-        「${esc(allowedSports[selFSport]?.nameZh)}」昨日無完賽場次，每日 00:00 自動維持既有專屬權重，不受其他球種賽果影響。
+        ${
+          selFSport !== 'all'
+            ? `「${esc(allowedSports[selFSport]?.nameZh)}」於此區間尚無完賽場次，每日 00:00 若昨日無完賽將自動維持既有專屬權重。`
+            : '此區間尚無已結束賽事，待比賽結束後將每 10 分鐘自動更新統計。'
+        }
       </div>`
     : factorList
         .map((f) => {
@@ -995,22 +1099,49 @@ function renderYesterdayTab() {
         })
         .join('');
 
-  document.getElementById('yesterday-table-body').innerHTML = y.matches
-    .map(
-      (m) => `
+  const tableTitleEl = document.getElementById('yesterday-table-title');
+  if (tableTitleEl) {
+    tableTitleEl.textContent =
+      scope === 'today'
+        ? `今日已結束賽事明細 (${activeMatches.length} 場)`
+        : scope === 'yesterday'
+          ? `昨日完賽預測明細 (${activeMatches.length} 場)`
+          : `昨日與今日已結束賽事明細 (${activeMatches.length} 場)`;
+  }
+
+  const tbodyEl = document.getElementById('yesterday-table-body');
+  if (activeMatches.length === 0) {
+    tbodyEl.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--ink-muted);padding:20px">此區間目前尚無已結束比賽，系統每 10 分鐘自動同步最新完賽結果。</td></tr>`;
+    return;
+  }
+
+  tbodyEl.innerHTML = activeMatches
+    .map((m) => {
+      const isToday = m.resultBucket === 'today';
+      const bucketBadge = isToday
+        ? `<span class="badge badge-single">今日已結束</span>`
+        : `<span class="badge badge-parlay">昨日</span>`;
+      const srcTag =
+        m.predictionSource === 'actual_prematch'
+          ? `<br/><span style="font-size:0.7rem;color:var(--brand-emerald)">● 賽前封存預測</span>`
+          : '';
+      return `
       <tr>
-        <td class="mono" style="font-weight:700">${esc(m.eventCode)}</td>
+        <td>
+          ${bucketBadge}
+          <div class="mono" style="font-size:0.74rem;color:var(--ink-muted);margin-top:3px">${esc(m.startTimeTaipei || m.date || '')} · #${esc(m.eventCode)}</div>
+        </td>
         <td><strong>${esc(m.sportZh)}</strong><br/><span style="font-size:0.74rem;color:var(--ink-muted)">${esc(m.leagueZh)}</span></td>
         <td>${esc(m.away.nameZh)} <span style="color:var(--ink-muted)">@</span> ${esc(m.home.nameZh)}</td>
         <td class="mono" style="font-weight:700">${esc(m.finalScoreText)}</td>
-        <td>${esc(m.predictedPick)}</td>
+        <td>${esc(m.predictedPick)}${srcTag}</td>
         <td class="mono">${Number(m.predictedOdds).toFixed(2)}</td>
         <td class="mono">${m.predictedProb}%</td>
         <td><span class="badge res-${esc(m.result)}">${m.result === 'hit' ? '命中' : m.result === 'miss' ? '未命中' : '走盤'}</span></td>
         <td class="mono" style="font-weight:700;color:${m.profitUnit > 0 ? 'var(--brand-emerald)' : m.profitUnit < 0 ? 'var(--brand-crimson)' : 'var(--ink-muted)'}">${m.profitUnit > 0 ? '+' : ''}${m.profitUnit.toFixed(2)}u</td>
       </tr>
-    `
-    )
+    `;
+    })
     .join('');
 }
 

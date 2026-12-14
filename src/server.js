@@ -317,13 +317,12 @@ cron.schedule(
 async function bootstrap() {
   isSyncing = true;
   try {
-    console.log('[Server] Bootstrapping initial live matches & yesterday settlement...');
-    if (!state.yesterday?.matches || state.yesterday.matches.length === 0) {
-      await settleYesterdayResults(state);
-    }
+    console.log('[Server] Bootstrapping initial live matches & completed results (yesterday + today finished)...');
     await syncLiveDataAndPredictions(state);
+    const yCount = state.yesterday?.matches?.length || 0;
+    const tFinCount = state.yesterday?.todayFinished?.matches?.length || 0;
     console.log(
-      `[Server] Ready: ${state.matches.length} live/upcoming matches across 5 allowed sports, ${state.yesterday.matches.length} yesterday settled matches.`
+      `[Server] Ready: ${state.matches.length} live/upcoming matches across 5 allowed sports, ${yCount} yesterday + ${tFinCount} today finished matches.`
     );
   } catch (err) {
     console.error('[Server] Bootstrap error:', err);

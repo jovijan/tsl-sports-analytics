@@ -29,7 +29,7 @@
 
       <nav class="main-nav" aria-label="主要功能導覽">
         <button id="nav-coupons" class="nav-tab active" data-tab="coupons">今日賽事與預測</button>
-        <button id="nav-yesterday" class="nav-tab" data-tab="yesterday">昨日結果與準確率</button>
+        <button id="nav-yesterday" class="nav-tab" data-tab="yesterday">昨日與今日已結束賽果</button>
         <button id="nav-model" class="nav-tab" data-tab="model">權重與滾動調參</button>
         <button id="nav-odds" class="nav-tab" data-tab="odds">賠率異動與盤口對照</button>
       </nav>
@@ -98,22 +98,24 @@
       </div>
     </section>
 
-    <!-- TAB 2: 昨日結果與準確率 -->
+    <!-- TAB 2: 昨日結果與今日已結束比賽結果 -->
     <section id="tab-yesterday" class="tab-panel">
       <div class="section-head">
         <div>
-          <h2 class="section-title">昨日賽事結算結果與準確率檢核</h2>
+          <h2 class="section-title">昨日結果與今日已結束比賽結果</h2>
           <span id="yesterday-meta" class="section-sub"></span>
         </div>
-        <button id="btn-run-daily-cycle" class="btn btn-slate">立即執行 00:00 結算與滾動調參</button>
+        <button id="btn-run-daily-cycle" class="btn btn-slate">依昨日實際賽果執行調參（每日一次）</button>
       </div>
+
+      <div id="yesterday-scope-pills" class="sub-sport-pills" style="margin-bottom:14px"></div>
 
       <div id="yesterday-kpis" class="kpi-strip"></div>
 
       <div class="two-col-grid">
         <div class="card-panel">
           <div class="section-head">
-            <h3 class="section-title">五大球種昨日命中率</h3>
+            <h3 id="yesterday-sport-bars-title" class="section-title">五大球種命中率</h3>
             <span class="section-sub">僅統計 5 大分析球種已完賽場次</span>
           </div>
           <div id="yesterday-sport-bars"></div>
@@ -121,7 +123,7 @@
         <div class="card-panel">
           <div class="section-head">
             <h3 class="section-title">五大預測因子單獨準確率歸因</h3>
-            <span class="section-sub">各球種獨立統計，作為每日 00:00 各球種個別調參依據</span>
+            <span class="section-sub">各球種獨立統計（每日 00:00 僅依昨日完整賽果個別調參）</span>
           </div>
           <div id="yesterday-factor-sport-pills" class="sub-sport-pills"></div>
           <div id="yesterday-factor-bars"></div>
@@ -130,18 +132,18 @@
 
       <div class="card-panel">
         <div class="section-head">
-          <h3 class="section-title">昨日完賽預測明細</h3>
-          <span class="section-sub">比數取自官方即時賽果，依台灣運彩派彩規則判定命中/未命中</span>
+          <h3 id="yesterday-table-title" class="section-title">已結束賽事預測明細</h3>
+          <span class="section-sub">比數取自官方即時賽果（每 10 分鐘自動補齊今日剛結束比賽），依盤口規則判定命中／未命中</span>
         </div>
         <div class="data-table-wrap">
           <table class="data-table">
             <thead>
               <tr>
-                <th>賽事編號</th>
+                <th>日期 / 時間</th>
                 <th>球種 / 聯盟</th>
                 <th>客隊 @ 主隊</th>
                 <th>完賽比數</th>
-                <th>昨日推薦玩法</th>
+                <th>賽前推薦玩法</th>
                 <th>國際盤賠率</th>
                 <th>預測勝率</th>
                 <th>結算</th>
@@ -299,7 +301,7 @@
     </button>
     <button class="mobile-nav-btn" data-tab="yesterday" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
-      <span>昨日結果</span>
+      <span>已結束賽果</span>
     </button>
     <button class="mobile-nav-btn" data-tab="model" type="button">
       <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
