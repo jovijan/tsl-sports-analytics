@@ -1,0 +1,15 @@
+{
+  "name": "tsl-sports-analytics",
+  "version": "1.0.0",
+  "description": "台灣運彩五大球種智能分析與滾動式預測系統 (籃球、足球、棒球、網球、美國冰球)",
+  "main": "src/server.js",
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node --watch src/server.js"
+  },
+  "dependencies": {
+    "express": "^4.21.2",
+    "node-cron": "^3.0.3"
+  }
+}

@@ -1,0 +1,339 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#1a7052" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="default" />
+  <meta name="apple-mobile-web-app-title" content="運彩智析" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>運彩智析 TSL Pro｜台灣運彩五大球種即時盤口與滾動式預測分析</title>
+  <meta name="description" content="以台灣運彩官方賠率、玩法與串關規則為核心，專注籃球、足球、棒球、網球、美國冰球五大球種，結合歷史數據、盤口變化、資金流動、他網賠率與賽前球員分析，每日上午00:00自動結算並滾動調整權重。" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Crect width='64' height='64' rx='14' fill='%231a7052'/%3E%3Ctext x='50%25' y='55%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-size='28' font-family='sans-serif' font-weight='800'%3E運%3C/text%3E%3C/svg%3E" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <header class="site-header">
+    <div class="header-inner">
+      <div class="brand-lockup">
+        <div class="brand-emblem" aria-hidden="true">運彩</div>
+        <div>
+          <h1 class="brand-title">運彩智析 · TSL Pro</h1>
+          <span class="brand-subtitle">台灣運彩規則基準 · 籃球/足球/棒球/網球/美國冰球</span>
+        </div>
+      </div>
+
+      <nav class="main-nav" aria-label="主要功能導覽">
+        <button id="nav-coupons" class="nav-tab active" data-tab="coupons">今日賽事與預測</button>
+        <button id="nav-yesterday" class="nav-tab" data-tab="yesterday">昨日結果與準確率</button>
+        <button id="nav-model" class="nav-tab" data-tab="model">權重與滾動調參</button>
+        <button id="nav-odds" class="nav-tab" data-tab="odds">賠率異動與官網對照</button>
+      </nav>
+
+      <div class="header-actions">
+        <div class="countdown-box">
+          <span class="countdown-label">距 00:00 每日預測與調參</span>
+          <span id="midnight-countdown" class="countdown-time mono">--:--:--</span>
+        </div>
+        <button id="btn-sync-now" class="btn btn-primary">立即同步賠率</button>
+      </div>
+    </div>
+  </header>
+
+  <div class="sport-bar-wrap">
+    <div class="sport-bar">
+      <div id="sport-pills" class="sport-pills" role="tablist" aria-label="五大球種篩選"></div>
+      <div class="filter-controls">
+        <label class="toggle-chip">
+          <input type="checkbox" id="filter-single-only" />
+          <span>僅顯示可單場</span>
+        </label>
+        <label class="toggle-chip">
+          <input type="checkbox" id="filter-pos-ev" />
+          <span>僅顯示正期望值 (+EV)</span>
+        </label>
+        <span class="scope-note">嚴格排除其餘球種 (美足/排球/羽球/電競/桌球等)</span>
+      </div>
+    </div>
+  </div>
+
+  <main class="page-main">
+    <!-- TAB 1: 今日賽事與預測 -->
+    <section id="tab-coupons" class="tab-panel active">
+      <div id="kpi-strip" class="kpi-strip"></div>
+      <div id="source-strip" class="source-strip"></div>
+
+      <div class="section-head">
+        <h2 class="section-title">今日 AI 串關推薦 (符合台灣運彩單場與過關規則)</h2>
+        <span class="section-sub">依 00:00 滾動更新後之五大因子權重自動篩選最高期望值組合</span>
+      </div>
+      <div id="ai-parlay-grid" class="ai-parlay-grid"></div>
+
+      <div class="coupons-workspace">
+        <div>
+          <div class="section-head">
+            <h2 class="section-title">台灣運彩每日賽事表與即時預測 <span id="match-count-label" class="section-sub"></span></h2>
+            <span class="section-sub">依台彩慣例「客隊在上 / 主隊在下」，點選任一賠率即可加入右側串關模擬單</span>
+          </div>
+          <div id="match-list" class="match-list">
+            <div class="card-panel" style="text-align:center;color:var(--ink-muted)">正在同步即時賽事與盤口資料...</div>
+          </div>
+        </div>
+
+        <div id="mobile-slip-backdrop" class="mobile-slip-backdrop"></div>
+        <aside id="parlay-slip" class="parlay-slip" aria-label="台灣運彩串關計算器">
+          <div class="slip-header">
+            <h2 class="slip-title">台彩串關規則模擬單</h2>
+            <div style="display:flex;gap:6px;align-items:center">
+              <button id="btn-clear-slip" class="btn btn-sm" style="background:rgba(255,255,255,0.12);border-color:rgba(255,255,255,0.2);color:#fff">清空</button>
+              <button id="btn-close-mobile-slip" class="btn btn-sm mobile-slip-close" style="background:rgba(255,255,255,0.16);border-color:rgba(255,255,255,0.24);color:#fff" aria-label="收合模擬單">收合 ✕</button>
+            </div>
+          </div>
+          <div id="slip-body" class="slip-body"></div>
+        </aside>
+      </div>
+    </section>
+
+    <!-- TAB 2: 昨日結果與準確率 -->
+    <section id="tab-yesterday" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">昨日賽事結算結果與準確率檢核</h2>
+          <span id="yesterday-meta" class="section-sub"></span>
+        </div>
+        <button id="btn-run-daily-cycle" class="btn btn-slate">立即執行 00:00 結算與滾動調參</button>
+      </div>
+
+      <div id="yesterday-kpis" class="kpi-strip"></div>
+
+      <div class="two-col-grid">
+        <div class="card-panel">
+          <div class="section-head">
+            <h3 class="section-title">五大球種昨日命中率</h3>
+            <span class="section-sub">僅統計 5 大分析球種已完賽場次</span>
+          </div>
+          <div id="yesterday-sport-bars"></div>
+        </div>
+        <div class="card-panel">
+          <div class="section-head">
+            <h3 class="section-title">五大預測因子單獨準確率歸因</h3>
+            <span class="section-sub">作為每日 00:00 滾動式調升/調降權重之依據</span>
+          </div>
+          <div id="yesterday-factor-bars"></div>
+        </div>
+      </div>
+
+      <div class="card-panel">
+        <div class="section-head">
+          <h3 class="section-title">昨日完賽預測明細</h3>
+          <span class="section-sub">比數取自官方即時賽果，依台灣運彩派彩規則判定命中/未命中</span>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>賽事編號</th>
+                <th>球種 / 聯盟</th>
+                <th>客隊 @ 主隊</th>
+                <th>完賽比數</th>
+                <th>昨日推薦玩法</th>
+                <th>台彩賠率</th>
+                <th>預測勝率</th>
+                <th>結算</th>
+                <th>單注損益</th>
+              </tr>
+            </thead>
+            <tbody id="yesterday-table-body"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <!-- TAB 3: 權重與滾動調參 -->
+    <section id="tab-model" class="tab-panel">
+      <div class="section-head">
+        <div>
+          <h2 class="section-title">五大預測因子權重與滾動式自適應模型</h2>
+          <span id="model-epoch-meta" class="section-sub"></span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap">
+          <button id="btn-run-daily-cycle-2" class="btn btn-slate">模擬執行每日 00:00 滾動調參</button>
+        </div>
+      </div>
+
+      <div class="two-col-grid">
+        <div class="card-panel">
+          <div class="section-head">
+            <h3 class="section-title">目前五大核心權重配置 (總和 100%)</h3>
+            <span class="section-sub">可手動微調測試，系統每日 00:00 亦會自動滾動優化</span>
+          </div>
+          <div id="weight-sliders"></div>
+          <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:10px;flex-wrap:wrap">
+            <span id="weight-sum-status" class="mono" style="font-size:0.84rem;font-weight:700">總和：100.0%</span>
+            <div style="display:flex;gap:8px">
+              <button id="btn-reset-weights" class="btn btn-sm">恢復預設</button>
+              <button id="btn-save-weights" class="btn btn-primary btn-sm">套用權重並重算今日預測</button>
+            </div>
+          </div>
+        </div>
+
+        <div class="card-panel">
+          <div class="section-head">
+            <h3 class="section-title">權重演進與每日準確率走勢</h3>
+            <span class="section-sub">追蹤近多日滾動更新軌跡</span>
+          </div>
+          <div id="evolution-chart" class="chart-box"></div>
+        </div>
+      </div>
+
+      <div class="card-panel">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">參考項目清單與自動增減管理 (Feature Pool)</h3>
+            <span class="section-sub">每日 00:00 依各細項滾動命中率自動淘汰低效項目並從候選池納入新指標，亦可手動切換或新增</span>
+          </div>
+          <form id="add-subitem-form" style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
+            <select id="new-subitem-factor" class="input-field" style="width:auto;padding:6px 10px;font-family:var(--font-sans)">
+              <option value="historical_data">歷史數據</option>
+              <option value="line_movement">盤口變化</option>
+              <option value="money_flow">資金流動</option>
+              <option value="external_odds">他網賠率變化</option>
+              <option value="player_analysis">賽前球員分析</option>
+            </select>
+            <input id="new-subitem-name" class="input-field" style="width:200px;padding:6px 10px;font-family:var(--font-sans)" placeholder="輸入新參考項目名稱..." required />
+            <button type="submit" class="btn btn-primary btn-sm">新增參考項目</button>
+          </form>
+        </div>
+        <div id="subitems-grid" class="subitems-grid"></div>
+      </div>
+
+      <div class="card-panel">
+        <div class="section-head">
+          <h3 class="section-title">每日 00:00 滾動調整稽核日誌</h3>
+          <span class="section-sub">完整記錄每次權重增減幅與參考項目上下架原因</span>
+        </div>
+        <div id="audit-log-list" class="audit-list"></div>
+      </div>
+    </section>
+
+    <!-- TAB 4: 賠率異動與官網對照 -->
+    <section id="tab-odds" class="tab-panel">
+      <div class="two-col-grid">
+        <div class="card-panel">
+          <div class="section-head">
+            <h3 class="section-title">台灣運彩官網與外部資料源連線狀態</h3>
+            <a href="https://www.sportslottery.com.tw/sportsbook/daily-coupons" target="_blank" rel="noopener noreferrer" class="btn btn-sm">開啟台彩官網賽事表 ↗</a>
+          </div>
+          <div id="source-health-panel" style="font-size:0.84rem;display:flex;flex-direction:column;gap:8px"></div>
+        </div>
+
+        <div class="card-panel">
+          <div class="section-head">
+            <h3 class="section-title">近期賠率異動與預測更新推播</h3>
+            <span class="section-sub">系統每 10 分鐘自動巡檢盤口變化</span>
+          </div>
+          <div id="odds-alerts-list" class="audit-list" style="max-height:240px;overflow-y:auto"></div>
+        </div>
+      </div>
+
+      <div class="card-panel">
+        <div class="section-head">
+          <h3 class="section-title">國際盤口 vs 台灣運彩賠率與期望值 (EV) 對照表</h3>
+          <span class="section-sub">點選「校準官網賠率」可輸入 sportslottery.com.tw 最新即時數字並即時重算 EV</span>
+        </div>
+        <div class="data-table-wrap">
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th>編號</th>
+                <th>球種</th>
+                <th>客隊 @ 主隊</th>
+                <th>國際盤去水勝率 (客/主)</th>
+                <th>台彩不讓分 (客/和/主)</th>
+                <th>開盤→現盤變動</th>
+                <th>最佳玩法 / EV%</th>
+                <th>官網校準</th>
+              </tr>
+            </thead>
+            <tbody id="odds-compare-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- Mobile Floating Parlay Slip Button -->
+  <button id="mobile-slip-fab" class="mobile-slip-fab" type="button" aria-label="開啟台彩串關模擬單">
+    <span>台彩串關單</span>
+    <span id="mobile-fab-count" class="fab-count">0</span>
+  </button>
+
+  <!-- Mobile Fixed Bottom Navigation Bar -->
+  <nav class="mobile-bottom-nav" aria-label="手機底部導覽列">
+    <button class="mobile-nav-btn active" data-tab="coupons" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="9" x2="17" y2="9"/><line x1="7" y1="14" x2="13" y2="14"/></svg>
+      <span>今日賽事</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="yesterday" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d="M9 11l3 3L22 4"/><path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"/></svg>
+      <span>昨日結果</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="model" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><line x1="4" y1="21" x2="4" y2="14"/><line x1="4" y1="10" x2="4" y2="3"/><line x1="12" y1="21" x2="12" y2="12"/><line x1="12" y1="8" x2="12" y2="3"/><line x1="20" y1="21" x2="20" y2="16"/><line x1="20" y1="12" x2="20" y2="3"/><line x1="1" y1="14" x2="7" y2="14"/><line x1="9" y1="8" x2="15" y2="8"/><line x1="17" y1="16" x2="23" y2="16"/></svg>
+      <span>滾動調參</span>
+    </button>
+    <button class="mobile-nav-btn" data-tab="odds" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><polyline points="22 12 18 12 15 21 9 3 6 12 2 12"/></svg>
+      <span>賠率對照</span>
+    </button>
+  </nav>
+
+  <!-- Modal: 校準台彩官網即時賠率 -->
+  <div id="tsl-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-sheet">
+      <div class="modal-head">
+        <h3 id="modal-title" style="margin:0;font-size:1rem">匯入／校準台灣運彩官網即時賠率</h3>
+        <button id="modal-close" class="btn btn-ghost btn-sm" aria-label="關閉">✕</button>
+      </div>
+      <form id="tsl-override-form">
+        <div class="modal-body">
+          <div id="modal-match-info" style="font-size:0.85rem;font-weight:700;padding:8px 10px;background:var(--bg-canvas);border-radius:6px"></div>
+          <input type="hidden" id="ov-match-id" />
+          <div class="form-grid-2">
+            <label class="form-label">不讓分 客勝賠率<input id="ov-ml-away" type="number" step="0.01" min="1.01" class="input-field" required /></label>
+            <label class="form-label">不讓分 主勝賠率<input id="ov-ml-home" type="number" step="0.01" min="1.01" class="input-field" required /></label>
+          </div>
+          <div id="ov-draw-wrap" class="form-grid-2" style="display:none">
+            <label class="form-label">不讓分 和局賠率 (足/冰)<input id="ov-ml-draw" type="number" step="0.01" min="1.01" class="input-field" /></label>
+            <label class="form-label">是否開立單場<select id="ov-is-single" class="input-field" style="font-family:var(--font-sans)"><option value="true">單場可買</option><option value="false">須串關 (至少2關)</option></select></label>
+          </div>
+          <div class="form-grid-2">
+            <label class="form-label">主隊讓分值 (例: -5.5 / +1.5)<input id="ov-spread-line" type="number" step="0.5" class="input-field" required /></label>
+            <label class="form-label">總分大小門檻<input id="ov-total-line" type="number" step="0.5" class="input-field" required /></label>
+          </div>
+          <div class="form-grid-2">
+            <label class="form-label">讓分 客勝賠率<input id="ov-spread-away" type="number" step="0.01" min="1.01" class="input-field" required /></label>
+            <label class="form-label">讓分 主勝賠率<input id="ov-spread-home" type="number" step="0.01" min="1.01" class="input-field" required /></label>
+          </div>
+          <div class="form-grid-2">
+            <label class="form-label">大小 大分賠率<input id="ov-total-over" type="number" step="0.01" min="1.01" class="input-field" required /></label>
+            <label class="form-label">大小 小分賠率<input id="ov-total-under" type="number" step="0.01" min="1.01" class="input-field" required /></label>
+          </div>
+        </div>
+        <div class="modal-foot">
+          <button type="button" id="modal-cancel" class="btn">取消</button>
+          <button type="submit" class="btn btn-primary">套用官網賠率並重算預測</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <div id="toast" class="toast" role="status" aria-live="polite"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

@@ -1,0 +1,17 @@
+{
+  "name": "運彩智析 TSL Pro",
+  "short_name": "運彩智析",
+  "description": "台灣運彩五大球種（籃球、足球、棒球、網球、美國冰球）即時盤口分析與滾動式預測系統",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f6f4ef",
+  "theme_color": "#1a7052",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='40' fill='%231a7052'/%3E%3Ctext x='50%25' y='54%25' dominant-baseline='middle' text-anchor='middle' fill='white' font-size='72' font-family='sans-serif' font-weight='800'%3E運彩%3C/text%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml"
+    }
+  ]
+}

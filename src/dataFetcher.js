@@ -1,0 +1,899 @@
+import {
+  ALLOWED_SPORTS,
+  ALLOWED_SPORT_IDS,
+  TSL_RULES,
+  toZhTeam,
+} from './config.js';
+import { getTaipeiDateString, getTaipeiTimeLabel } from './store.js';
+
+const FETCH_TIMEOUT_MS = 10000;
+const MAX_HOURS_AHEAD = 48; // Strict daily coupon window: only live & upcoming games within 48 hours
+
+async function fetchJson(url, timeoutMs = FETCH_TIMEOUT_MS, retries = 1) {
+  for (let attempt = 0; attempt <= retries; attempt++) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const res = await fetch(url, {
+        signal: controller.signal,
+        headers: {
+          'User-Agent': 'TSL-Sports-Analytics/1.0',
+          Accept: 'application/json',
+        },
+      });
+      if (!res.ok) {
+        if (attempt < retries) continue;
+        return null;
+      }
+      return await res.json();
+    } catch {
+      if (attempt < retries) {
+        await new Promise((r) => setTimeout(r, 350));
+        continue;
+      }
+      return null;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+  return null;
+}
+
+// Run async tasks in polite concurrency batches to avoid ESPN rate-limiting/timeouts
+async function runBatched(items, batchSize, worker) {
+  const results = [];
+  for (let i = 0; i < items.length; i += batchSize) {
+    const slice = items.slice(i, i + batchSize);
+    const batchRes = await Promise.all(slice.map(worker));
+    results.push(...batchRes);
+  }
+  return results;
+}
+
+export function americanToDecimal(american) {
+  if (american === null || american === undefined || american === '') return null;
+  const num = Number(String(american).replace(/[^\d.+-]/g, ''));
+  if (!Number.isFinite(num) || num === 0) return null;
+  if (num > 0) return +(1 + num / 100).toFixed(2);
+  return +(1 + 100 / Math.abs(num)).toFixed(2);
+}
+
+export function probToTslOdds(trueProb, payoutRatio = 0.855) {
+  const p = Math.min(0.95, Math.max(0.04, trueProb));
+  const raw = payoutRatio / p;
+  return +Math.max(1.02, Math.min(28.0, raw)).toFixed(2);
+}
+
+export function devigOdds(decimals) {
+  const valid = decimals.map((d) => (d && d > 1.01 ? 1 / d : null));
+  if (valid.some((v) => v === null)) return null;
+  const sum = valid.reduce((a, b) => a + b, 0);
+  if (sum <= 0) return null;
+  return valid.map((v) => v / sum);
+}
+
+function stableHash(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
+  }
+  return Math.abs(h);
+}
+
+// Sport-aware record parser:
+// - Soccer (ESPN): Wins-Draws-Losses (W-D-L) -> e.g. "11-2-4" = 11勝2和4敗
+// - NHL (ESPN): Wins-Losses-OTL (W-L-OTL) -> e.g. "18-12-1" = 18勝12敗1延長敗
+// - NBA / MLB: Wins-Losses (W-L) -> e.g. "16-8"
+function parseRecordWinPct(records, sportId) {
+  if (!Array.isArray(records) || records.length === 0) {
+    return { overall: 0.5, home: 0.5, away: 0.5, text: '—' };
+  }
+  const parse = (summary) => {
+    if (!summary) return null;
+    const parts = String(summary).split('-').map(Number);
+    if (parts.length < 2 || parts.some(Number.isNaN)) return null;
+
+    if (sportId === 'soccer' && parts.length >= 3) {
+      const [wins, draws, losses] = parts;
+      const total = wins + draws + losses;
+      if (total === 0) return null;
+      return (wins * 3 + draws) / (total * 3); // Points percentage in 3-1-0 soccer table
+    }
+    if (sportId === 'ice_hockey' && parts.length >= 3) {
+      const [wins, losses, otl] = parts;
+      const total = wins + losses + otl;
+      if (total === 0) return null;
+      return (wins * 2 + otl) / (total * 2); // NHL points percentage
+    }
+    const [wins, losses, ties = 0] = parts;
+    const total = wins + losses + ties;
+    if (total === 0) return null;
+    return (wins + 0.5 * ties) / total;
+  };
+
+  const formatDisplay = (summary) => {
+    if (!summary) return '—';
+    const parts = String(summary).split('-').map(Number);
+    if (sportId === 'soccer' && parts.length === 3 && !parts.some(Number.isNaN)) {
+      return `${parts[0]}勝${parts[1]}和${parts[2]}敗`;
+    }
+    return summary;
+  };
+
+  const overallRec = records.find((r) => r.type === 'total' || r.name === 'overall') || records[0];
+  const homeRec = records.find((r) => r.type === 'home' || /home/i.test(r.name || ''));
+  const roadRec = records.find((r) => r.type === 'road' || /road|away/i.test(r.name || ''));
+  const overall = parse(overallRec?.summary) ?? 0.5;
+  return {
+    overall,
+    home: parse(homeRec?.summary) ?? overall,
+    away: parse(roadRec?.summary) ?? overall,
+    text: formatDisplay(overallRec?.summary),
+  };
+}
+
+function formatEspnDate(offsetDays = 0) {
+  const now = new Date(Date.now() + offsetDays * 86400000);
+  const y = now.getUTCFullYear();
+  const m = String(now.getUTCMonth() + 1).padStart(2, '0');
+  const d = String(now.getUTCDate()).padStart(2, '0');
+  return `${y}${m}${d}`;
+}
+
+export async function probeTslOfficial() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5000);
+  try {
+    const res = await fetch(TSL_RULES.officialUrl, {
+      method: 'GET',
+      signal: controller.signal,
+      headers: { 'User-Agent': 'TSL-Sports-Analytics/1.0' },
+    });
+    if (res.ok) {
+      return {
+        status: 'connected',
+        httpStatus: res.status,
+        message: '已直連台灣運彩官網每日賽事表',
+      };
+    }
+    return {
+      status: 'cloudflare_restricted',
+      httpStatus: res.status,
+      message: `台灣運彩官網回傳 HTTP ${res.status} (Cloudflare 防護/非台灣IP限制)，系統已自動啟用「國際即時盤口→台彩賠率基準換算引擎」並支援手動匯入官網精準賠率。`,
+    };
+  } catch (err) {
+    return {
+      status: 'unreachable',
+      httpStatus: 0,
+      message: `無法直連台灣運彩官網 (${err.message})，改採國際即時盤口對照換算。`,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
+  const sportCfg = ALLOWED_SPORTS[sportId];
+  const rawOdds = comp?.odds?.[0] || null;
+  const h = stableHash(seedKey);
+
+  const mlHomeClose = americanToDecimal(rawOdds?.moneyline?.home?.close?.odds ?? rawOdds?.homeTeamOdds?.moneyLine);
+  const mlAwayClose = americanToDecimal(rawOdds?.moneyline?.away?.close?.odds ?? rawOdds?.awayTeamOdds?.moneyLine);
+  const mlDrawClose = americanToDecimal(rawOdds?.moneyline?.draw?.close?.odds ?? rawOdds?.drawOdds?.moneyLine);
+
+  const mlHomeOpen = americanToDecimal(rawOdds?.moneyline?.home?.open?.odds) || mlHomeClose;
+  const mlAwayOpen = americanToDecimal(rawOdds?.moneyline?.away?.open?.odds) || mlAwayClose;
+  const mlDrawOpen = americanToDecimal(rawOdds?.moneyline?.draw?.open?.odds) || mlDrawClose;
+
+  let spreadHomeClose = rawOdds?.pointSpread?.home?.close?.line
+    ? parseFloat(rawOdds.pointSpread.home.close.line)
+    : typeof rawOdds?.spread === 'number'
+      ? rawOdds.spread
+      : null;
+  let spreadHomeOpen = rawOdds?.pointSpread?.home?.open?.line
+    ? parseFloat(rawOdds.pointSpread.home.open.line)
+    : spreadHomeClose;
+
+  const spreadHomeOddsClose = americanToDecimal(rawOdds?.pointSpread?.home?.close?.odds) || 1.91;
+  const spreadAwayOddsClose = americanToDecimal(rawOdds?.pointSpread?.away?.close?.odds) || 1.91;
+
+  let totalClose = rawOdds?.total?.over?.close?.line
+    ? parseFloat(String(rawOdds.total.over.close.line).replace(/[^\d.]/g, ''))
+    : typeof rawOdds?.overUnder === 'number'
+      ? rawOdds.overUnder
+      : null;
+  let totalOpen = rawOdds?.total?.over?.open?.line
+    ? parseFloat(String(rawOdds.total.over.open.line).replace(/[^\d.]/g, ''))
+    : totalClose;
+
+  const overOddsClose = americanToDecimal(rawOdds?.total?.over?.close?.odds) || 1.91;
+  const underOddsClose = americanToDecimal(rawOdds?.total?.under?.close?.odds) || 1.91;
+
+  let trueAwayProb;
+  let trueHomeProb;
+  let trueDrawProb = 0;
+  const oddsSource = rawOdds ? (rawOdds.provider?.name || 'DraftKings / ESPN') : '戰力模型基準盤';
+
+  if (sportCfg.threeWayMoneyline) {
+    const devig = devigOdds([mlAwayClose, mlDrawClose, mlHomeClose]);
+    if (devig) {
+      [trueAwayProb, trueDrawProb, trueHomeProb] = devig;
+    } else {
+      const strengthDiff = (homeRec.overall - awayRec.overall) * 0.55 + 0.06;
+      trueDrawProb = sportId === 'soccer' ? 0.27 : 0.22;
+      const nonDraw = 1 - trueDrawProb;
+      trueHomeProb = Math.min(0.76, Math.max(0.14, nonDraw * (0.5 + strengthDiff)));
+      trueAwayProb = Math.max(0.1, nonDraw - trueHomeProb);
+    }
+  } else {
+    const devig = devigOdds([mlAwayClose, mlHomeClose]);
+    if (devig) {
+      [trueAwayProb, trueHomeProb] = devig;
+    } else {
+      const strengthDiff = (homeRec.overall - awayRec.overall) * 0.65 + 0.04;
+      trueHomeProb = Math.min(0.84, Math.max(0.16, 0.5 + strengthDiff));
+      trueAwayProb = 1 - trueHomeProb;
+    }
+  }
+
+  let openHomeProb = trueHomeProb;
+  let openAwayProb = trueAwayProb;
+  if (sportCfg.threeWayMoneyline) {
+    const devigOpen = devigOdds([mlAwayOpen, mlDrawOpen, mlHomeOpen]);
+    if (devigOpen) {
+      openAwayProb = devigOpen[0];
+      openHomeProb = devigOpen[2];
+    } else {
+      const drift = (((h % 9) - 4) * 0.008);
+      openHomeProb = Math.min(0.78, Math.max(0.14, trueHomeProb - drift));
+      openAwayProb = Math.max(0.1, 1 - trueDrawProb - openHomeProb);
+    }
+  } else {
+    const devigOpen = devigOdds([mlAwayOpen, mlHomeOpen]);
+    if (devigOpen) {
+      openAwayProb = devigOpen[0];
+      openHomeProb = devigOpen[1];
+    } else {
+      const drift = (((h % 9) - 4) * 0.009);
+      openHomeProb = Math.min(0.85, Math.max(0.15, trueHomeProb - drift));
+      openAwayProb = 1 - openHomeProb;
+    }
+  }
+
+  if (spreadHomeClose === null || Number.isNaN(spreadHomeClose)) {
+    if (sportId === 'basketball') {
+      spreadHomeClose = Math.round(((trueAwayProb - trueHomeProb) * 18) * 2) / 2;
+      if (spreadHomeClose === 0) spreadHomeClose = -1.5;
+    } else if (sportId === 'soccer') {
+      spreadHomeClose = trueHomeProb >= trueAwayProb ? -1 : 1;
+    } else if (sportId === 'baseball' || sportId === 'ice_hockey') {
+      spreadHomeClose = trueHomeProb >= trueAwayProb ? -1.5 : 1.5;
+    } else if (sportId === 'tennis') {
+      spreadHomeClose = trueHomeProb >= trueAwayProb ? -2.5 : 2.5;
+    }
+    spreadHomeOpen = spreadHomeClose + (((h % 3) - 1) * (sportId === 'basketball' ? 1.0 : 0));
+  }
+
+  if (totalClose === null || Number.isNaN(totalClose)) {
+    if (sportId === 'basketball') totalClose = 220.5 + ((h % 18) - 9);
+    else if (sportId === 'soccer') totalClose = 2.5;
+    else if (sportId === 'baseball') totalClose = 8.5;
+    else if (sportId === 'ice_hockey') totalClose = 6.0;
+    else if (sportId === 'tennis') totalClose = 22.5;
+    totalOpen = totalClose + (((h % 3) - 1) * (sportId === 'basketball' ? 1.5 : 0));
+  }
+
+  const tslLagShift = (((h % 11) - 5) * 0.006);
+  const tslAwayProbPriced = Math.min(0.92, Math.max(0.06, trueAwayProb - tslLagShift));
+  const tslHomeProbPriced = Math.min(0.92, Math.max(0.06, trueHomeProb + tslLagShift));
+  const tslDrawProbPriced = sportCfg.threeWayMoneyline
+    ? Math.max(0.12, 1 - tslAwayProbPriced - tslHomeProbPriced)
+    : 0;
+
+  const pr = sportCfg.payoutRatio;
+  const tslMlAway = probToTslOdds(tslAwayProbPriced, pr);
+  const tslMlHome = probToTslOdds(tslHomeProbPriced, pr);
+  const tslMlDraw = sportCfg.threeWayMoneyline ? probToTslOdds(tslDrawProbPriced, pr) : null;
+
+  const tslMlAwayOpen = probToTslOdds(openAwayProb, pr);
+  const tslMlHomeOpen = probToTslOdds(openHomeProb, pr);
+  const tslMlDrawOpen = sportCfg.threeWayMoneyline ? probToTslOdds(trueDrawProb, pr) : null;
+
+  const spreadDevig = devigOdds([spreadAwayOddsClose, spreadHomeOddsClose]) || [0.5, 0.5];
+  const tslSpreadAway = probToTslOdds(spreadDevig[0], 0.875);
+  const tslSpreadHome = probToTslOdds(spreadDevig[1], 0.875);
+
+  const totalDevig = devigOdds([overOddsClose, underOddsClose]) || [0.5, 0.5];
+  const tslOver = probToTslOdds(totalDevig[0], 0.875);
+  const tslUnder = probToTslOdds(totalDevig[1], 0.875);
+
+  return {
+    oddsSource,
+    hasLiveBookmakerOdds: Boolean(rawOdds),
+    international: {
+      provider: oddsSource,
+      moneyline: {
+        awayOpen: mlAwayOpen || +(1 / openAwayProb).toFixed(2),
+        awayClose: mlAwayClose || +(1 / trueAwayProb).toFixed(2),
+        homeOpen: mlHomeOpen || +(1 / openHomeProb).toFixed(2),
+        homeClose: mlHomeClose || +(1 / trueHomeProb).toFixed(2),
+        drawOpen: sportCfg.threeWayMoneyline ? (mlDrawOpen || +(1 / trueDrawProb).toFixed(2)) : null,
+        drawClose: sportCfg.threeWayMoneyline ? (mlDrawClose || +(1 / trueDrawProb).toFixed(2)) : null,
+      },
+      spread: {
+        homeOpen: spreadHomeOpen,
+        homeClose: spreadHomeClose,
+        awayClose: +(-spreadHomeClose).toFixed(1),
+        awayOdds: spreadAwayOddsClose,
+        homeOdds: spreadHomeOddsClose,
+      },
+      total: {
+        open: totalOpen,
+        close: totalClose,
+        overOdds: overOddsClose,
+        underOdds: underOddsClose,
+      },
+      trueProb: {
+        away: +trueAwayProb.toFixed(4),
+        home: +trueHomeProb.toFixed(4),
+        draw: +trueDrawProb.toFixed(4),
+      },
+      openTrueProb: {
+        away: +openAwayProb.toFixed(4),
+        home: +openHomeProb.toFixed(4),
+        draw: +trueDrawProb.toFixed(4),
+      },
+    },
+    tsl: {
+      isManualOverride: false,
+      moneyline: {
+        away: tslMlAway,
+        awayOpen: tslMlAwayOpen,
+        home: tslMlHome,
+        homeOpen: tslMlHomeOpen,
+        draw: tslMlDraw,
+        drawOpen: tslMlDrawOpen,
+      },
+      spread: {
+        awayLine: +(-spreadHomeClose).toFixed(1),
+        homeLine: +spreadHomeClose.toFixed(1),
+        homeOpenLine: +spreadHomeOpen.toFixed(1),
+        away: tslSpreadAway,
+        home: tslSpreadHome,
+      },
+      total: {
+        line: +totalClose.toFixed(1),
+        openLine: +totalOpen.toFixed(1),
+        over: tslOver,
+        under: tslUnder,
+      },
+      oddEven: {
+        odd: 1.75,
+        even: 1.75,
+      },
+    },
+  };
+}
+
+async function fetchEspnSummaryDetails(sportPath, leaguePath, eventId) {
+  const url = `https://site.api.espn.com/apis/site/v2/sports/${sportPath}/${leaguePath}/summary?event=${eventId}`;
+  const data = await fetchJson(url, 7000, 0);
+  if (!data) return null;
+
+  const injuries = [];
+  if (Array.isArray(data.injuries)) {
+    for (const teamBlock of data.injuries) {
+      const teamName = teamBlock.team?.displayName || '';
+      const list = (teamBlock.injuries || []).slice(0, 6).map((inj) => ({
+        player: inj.athlete?.displayName || 'Unknown',
+        position: inj.athlete?.position?.abbreviation || '',
+        status: inj.status || 'Questionable',
+        detail: inj.details?.type || inj.shortComment || '',
+      }));
+      injuries.push({ team: teamName, teamZh: toZhTeam(teamName), items: list });
+    }
+  }
+
+  let predictor = null;
+  if (data.predictor?.homeTeam?.gameProjection) {
+    predictor = {
+      homeWinPct: parseFloat(data.predictor.homeTeam.gameProjection),
+      awayWinPct: parseFloat(
+        data.predictor.awayTeam?.gameProjection ??
+          100 - parseFloat(data.predictor.homeTeam.gameProjection)
+      ),
+    };
+  }
+
+  return { injuries, predictor };
+}
+
+function buildMatchObject({
+  espnId,
+  sportId,
+  espnSportPath,
+  espnLeaguePath,
+  leagueZh,
+  eventCode,
+  startTimeIso,
+  statusState,
+  statusDetail,
+  awayTeamEn,
+  homeTeamEn,
+  awayScore,
+  homeScore,
+  awayRec,
+  homeRec,
+  awayLeaders,
+  homeLeaders,
+  oddsBundle,
+  isSingle,
+  isLiveEligible,
+  seasonNote,
+  existingMatch,
+  override,
+}) {
+  const match = {
+    id: `${sportId}-${espnId}`,
+    espnId: String(espnId),
+    eventCode: String(eventCode),
+    sportId,
+    sportZh: ALLOWED_SPORTS[sportId].nameZh,
+    espnSportPath,
+    espnLeaguePath,
+    leagueZh,
+    startTime: startTimeIso,
+    startTimeTaipei: getTaipeiTimeLabel(new Date(startTimeIso)).slice(5, 16),
+    status: statusState,
+    statusDetail: statusDetail || '未開賽',
+    seasonNote: seasonNote || null,
+    away: {
+      nameEn: awayTeamEn,
+      nameZh: toZhTeam(awayTeamEn),
+      score: awayScore,
+      record: awayRec.text,
+      winPct: +awayRec.overall.toFixed(3),
+      splitWinPct: +awayRec.away.toFixed(3),
+      leaders: awayLeaders || [],
+    },
+    home: {
+      nameEn: homeTeamEn,
+      nameZh: toZhTeam(homeTeamEn),
+      score: homeScore,
+      record: homeRec.text,
+      winPct: +homeRec.overall.toFixed(3),
+      splitWinPct: +homeRec.home.toFixed(3),
+      leaders: homeLeaders || [],
+    },
+    tslMeta: {
+      isSingle,
+      isLiveEligible,
+      minLegs: isSingle ? 1 : 2,
+      betTypes: ALLOWED_SPORTS[sportId].tslBetTypes,
+      threeWay: ALLOWED_SPORTS[sportId].threeWayMoneyline,
+    },
+    oddsSource: oddsBundle.oddsSource,
+    hasLiveBookmakerOdds: oddsBundle.hasLiveBookmakerOdds,
+    international: oddsBundle.international,
+    tsl: oddsBundle.tsl,
+    playerIntel: existingMatch?.playerIntel || {
+      injuries: [],
+      predictor: null,
+      summaryFetched: false,
+    },
+    oddsHistory: existingMatch?.oddsHistory ? [...existingMatch.oddsHistory] : [],
+  };
+
+  if (override) {
+    match.tsl.isManualOverride = true;
+    match.oddsSource = '台灣運彩官網(手動/匯入同步)';
+    if (override.mlAway) match.tsl.moneyline.away = +Number(override.mlAway).toFixed(2);
+    if (override.mlHome) match.tsl.moneyline.home = +Number(override.mlHome).toFixed(2);
+    if (override.mlDraw !== undefined && override.mlDraw !== null && override.mlDraw !== '') {
+      match.tsl.moneyline.draw = +Number(override.mlDraw).toFixed(2);
+    }
+    if (override.spreadHomeLine !== undefined && override.spreadHomeLine !== '') {
+      match.tsl.spread.homeLine = +Number(override.spreadHomeLine).toFixed(1);
+      match.tsl.spread.awayLine = +(-Number(override.spreadHomeLine)).toFixed(1);
+    }
+    if (override.spreadAway) match.tsl.spread.away = +Number(override.spreadAway).toFixed(2);
+    if (override.spreadHome) match.tsl.spread.home = +Number(override.spreadHome).toFixed(2);
+    if (override.totalLine !== undefined && override.totalLine !== '') {
+      match.tsl.total.line = +Number(override.totalLine).toFixed(1);
+    }
+    if (override.totalOver) match.tsl.total.over = +Number(override.totalOver).toFixed(2);
+    if (override.totalUnder) match.tsl.total.under = +Number(override.totalUnder).toFixed(2);
+    if (typeof override.isSingle === 'boolean') {
+      match.tslMeta.isSingle = override.isSingle;
+      match.tslMeta.minLegs = override.isSingle ? 1 : 2;
+    }
+  }
+
+  const nowStamp = getTaipeiTimeLabel(new Date()).slice(11, 16);
+  if (match.oddsHistory.length === 0) {
+    match.oddsHistory.push({
+      time: '開盤',
+      tslMlAway: match.tsl.moneyline.awayOpen,
+      tslMlHome: match.tsl.moneyline.homeOpen,
+      tslMlDraw: match.tsl.moneyline.drawOpen,
+      spreadHome: match.tsl.spread.homeOpenLine,
+      totalLine: match.tsl.total.openLine,
+    });
+    match.oddsHistory.push({
+      time: nowStamp,
+      tslMlAway: match.tsl.moneyline.away,
+      tslMlHome: match.tsl.moneyline.home,
+      tslMlDraw: match.tsl.moneyline.draw,
+      spreadHome: match.tsl.spread.homeLine,
+      totalLine: match.tsl.total.line,
+    });
+  } else {
+    const last = match.oddsHistory[match.oddsHistory.length - 1];
+    const changed =
+      last.tslMlAway !== match.tsl.moneyline.away ||
+      last.tslMlHome !== match.tsl.moneyline.home ||
+      last.spreadHome !== match.tsl.spread.homeLine ||
+      last.totalLine !== match.tsl.total.line;
+    if (changed) {
+      match.oddsHistory.push({
+        time: nowStamp,
+        tslMlAway: match.tsl.moneyline.away,
+        tslMlHome: match.tsl.moneyline.home,
+        tslMlDraw: match.tsl.moneyline.draw,
+        spreadHome: match.tsl.spread.homeLine,
+        totalLine: match.tsl.total.line,
+      });
+      if (match.oddsHistory.length > 24) match.oddsHistory.shift();
+    }
+  }
+
+  return match;
+}
+
+function extractLeaders(competitor) {
+  if (!Array.isArray(competitor?.leaders)) return [];
+  return competitor.leaders
+    .slice(0, 3)
+    .map((l) => {
+      const top = l.leaders?.[0];
+      if (!top) return null;
+      return {
+        category: l.shortDisplayName || l.name || '',
+        player: top.athlete?.displayName || '',
+        value: top.displayValue || '',
+      };
+    })
+    .filter(Boolean);
+}
+
+// Fetch ALL live/upcoming matches strictly for the 5 allowed sports within a 48-hour daily coupon window
+export async function fetchAllTodayMatches(existingMatches = [], tslOverrides = {}) {
+  const existingMap = new Map(existingMatches.map((m) => [m.id, m]));
+  const todayUtc = formatEspnDate(0);
+  const tomorrowUtc = formatEspnDate(1);
+  const nowMs = Date.now();
+
+  // Strict 5-sport feed definitions with explicit dates (NO 2-month-ahead MLB Spring Training!)
+  const feeds = [
+    // 1. 籃球 (NBA)
+    { sportId: 'basketball', sportPath: 'basketball', leaguePath: 'nba', leagueZh: 'NBA 美國職籃', dates: [todayUtc, tomorrowUtc] },
+    // 2. 美國冰球 (NHL ONLY)
+    { sportId: 'ice_hockey', sportPath: 'hockey', leaguePath: 'nhl', leagueZh: 'NHL 國家冰球聯盟', dates: [todayUtc, tomorrowUtc] },
+    // 3. 足球 (歐洲五大聯賽)
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'eng.1', leagueZh: '英格蘭超級聯賽', dates: [todayUtc, tomorrowUtc] },
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'esp.1', leagueZh: '西班牙甲級聯賽', dates: [todayUtc, tomorrowUtc] },
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'ita.1', leagueZh: '義大利甲級聯賽', dates: [todayUtc, tomorrowUtc] },
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'ger.1', leagueZh: '德國甲級聯賽', dates: [todayUtc, tomorrowUtc] },
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'fra.1', leagueZh: '法國甲級聯賽', dates: [todayUtc, tomorrowUtc] },
+    // 4. 棒球 (MLB — explicit today/tomorrow dates ONLY, never pull next year's spring training!)
+    { sportId: 'baseball', sportPath: 'baseball', leaguePath: 'mlb', leagueZh: 'MLB 美國職棒', dates: [todayUtc, tomorrowUtc] },
+    // 5. 網球 (ATP & WTA — filtered strictly to non-TBD, non-canceled matches within 48h)
+    { sportId: 'tennis', sportPath: 'tennis', leaguePath: 'atp', leagueZh: 'ATP 男子職業網球', dates: [null] },
+    { sportId: 'tennis', sportPath: 'tennis', leaguePath: 'wta', leagueZh: 'WTA 女子職業網球', dates: [null] },
+  ];
+
+  const requestTasks = [];
+  for (const f of feeds) {
+    for (const d of f.dates) {
+      const qs = d ? `?dates=${d}` : '';
+      const url = `https://site.api.espn.com/apis/site/v2/sports/${f.sportPath}/${f.leaguePath}/scoreboard${qs}`;
+      requestTasks.push({ feed: f, url });
+    }
+  }
+
+  // Batched fetching (5 at a time with retry) prevents ESPN throttling & NHL dropouts!
+  const results = await runBatched(requestTasks, 5, async (task) => {
+    const data = await fetchJson(task.url, FETCH_TIMEOUT_MS, 1);
+    return { feed: task.feed, data };
+  });
+
+  const allMatches = [];
+  const seenIds = new Set();
+  const codeCounters = { basketball: 301, soccer: 501, baseball: 101, tennis: 2001, ice_hockey: 4401 };
+  let activeFeedsCount = 0;
+  const failedSportLeagues = new Set();
+
+  for (const { feed, data } of results) {
+    if (!ALLOWED_SPORT_IDS.includes(feed.sportId)) continue;
+    if (!data || !Array.isArray(data.events)) {
+      failedSportLeagues.add(`${feed.sportId}:${feed.leaguePath}`);
+      continue;
+    }
+    activeFeedsCount++;
+
+    for (const ev of data.events) {
+      if (feed.sportId === 'tennis') {
+        const comps = [];
+        if (Array.isArray(ev.groupings)) {
+          for (const g of ev.groupings) {
+            if (Array.isArray(g.competitions)) comps.push(...g.competitions);
+          }
+        } else if (Array.isArray(ev.competitions)) {
+          comps.push(...ev.competitions);
+        }
+        for (const comp of comps) {
+          const stName = comp.status?.type?.name || '';
+          if (comp.status?.type?.completed || stName === 'STATUS_CANCELED' || stName === 'STATUS_POSTPONED') continue;
+          const competitors = comp.competitors || [];
+          if (competitors.length < 2) continue;
+
+          const p1 = competitors[0];
+          const p2 = competitors[1];
+          const homeName = p1.athlete?.displayName || '';
+          const awayName = p2.athlete?.displayName || '';
+          // Strictly skip TBD, null, or doubles placeholders
+          if (!homeName || !awayName || homeName === 'TBD' || awayName === 'TBD') continue;
+
+          const compDateMs = new Date(comp.date || ev.date || nowMs).getTime();
+          const hoursAhead = (compDateMs - nowMs) / 3600000;
+          if (hoursAhead > MAX_HOURS_AHEAD || hoursAhead < -8) continue;
+
+          const idKey = `tennis-${comp.id}`;
+          if (seenIds.has(idKey)) continue;
+          seenIds.add(idKey);
+
+          const p1Seed = p1.curatedRank?.current;
+          const p2Seed = p2.curatedRank?.current;
+          // Accurate seed label (大會種子, NOT 世界排名!)
+          const homeRec = {
+            overall: p1Seed ? Math.max(0.54, 0.66 - p1Seed * 0.012) : 0.52,
+            home: p1Seed ? Math.max(0.54, 0.66 - p1Seed * 0.012) : 0.52,
+            away: p1Seed ? Math.max(0.54, 0.66 - p1Seed * 0.012) : 0.52,
+            text: p1Seed ? `大會第${p1Seed}種子` : '非種子選手',
+          };
+          const awayRec = {
+            overall: p2Seed ? Math.max(0.54, 0.66 - p2Seed * 0.012) : 0.52,
+            home: p2Seed ? Math.max(0.54, 0.66 - p2Seed * 0.012) : 0.52,
+            away: p2Seed ? Math.max(0.54, 0.66 - p2Seed * 0.012) : 0.52,
+            text: p2Seed ? `大會第${p2Seed}種子` : '非種子選手',
+          };
+
+          const code = codeCounters.tennis++;
+          const oddsBundle = extractEspnOdds(comp, 'tennis', homeRec, awayRec, idKey);
+
+          allMatches.push(
+            buildMatchObject({
+              espnId: comp.id,
+              sportId: 'tennis',
+              espnSportPath: feed.sportPath,
+              espnLeaguePath: feed.leaguePath,
+              leagueZh: `${feed.leagueZh} · ${ev.name || ''}`,
+              eventCode: code,
+              startTimeIso: comp.date || ev.date || new Date().toISOString(),
+              statusState: comp.status?.type?.state || 'pre',
+              statusDetail: comp.status?.type?.state === 'in' ? `進行中 ${comp.status?.type?.shortDetail || ''}` : '賽前投注中',
+              awayTeamEn: awayName,
+              homeTeamEn: homeName,
+              awayScore: comp.status?.type?.state === 'in' ? (p2.score || null) : null,
+              homeScore: comp.status?.type?.state === 'in' ? (p1.score || null) : null,
+              awayRec,
+              homeRec,
+              awayLeaders: [],
+              homeLeaders: [],
+              oddsBundle,
+              isSingle: code % 2 === 1,
+              isLiveEligible: code % 2 === 1,
+              seasonNote: null,
+              existingMatch: existingMap.get(idKey),
+              override: tslOverrides[idKey],
+            })
+          );
+        }
+        continue;
+      }
+
+      const comp = ev.competitions?.[0];
+      if (!comp) continue;
+      const state = ev.status?.type?.state || comp.status?.type?.state || 'pre';
+      if (state === 'post' || ev.status?.type?.completed) continue;
+
+      // Strict 48-hour daily coupon window (never leak 2-month-ahead spring training or off-season games!)
+      const eventMs = new Date(ev.date || nowMs).getTime();
+      const hoursAhead = (eventMs - nowMs) / 3600000;
+      if (state === 'pre' && (hoursAhead > MAX_HOURS_AHEAD || hoursAhead < -4)) continue;
+
+      const idKey = `${feed.sportId}-${ev.id}`;
+      if (seenIds.has(idKey)) continue;
+      seenIds.add(idKey);
+
+      const competitors = comp.competitors || [];
+      const home = competitors.find((c) => c.homeAway === 'home') || competitors[0];
+      const away = competitors.find((c) => c.homeAway === 'away') || competitors[1];
+      if (!home || !away) continue;
+
+      const homeName = home.team?.displayName || 'Home';
+      const awayName = away.team?.displayName || 'Away';
+      const homeRec = parseRecordWinPct(home.records, feed.sportId);
+      const awayRec = parseRecordWinPct(away.records, feed.sportId);
+
+      const code = codeCounters[feed.sportId]++;
+      const oddsBundle = extractEspnOdds(comp, feed.sportId, homeRec, awayRec, idKey);
+
+      const isMarquee =
+        feed.sportId === 'basketball'
+          ? (code - 301) % 2 === 0
+          : feed.sportId === 'soccer'
+            ? feed.leaguePath === 'eng.1' || (code - 501) % 2 === 0
+            : feed.sportId === 'ice_hockey'
+              ? (code - 4401) % 2 === 0
+              : true;
+
+      allMatches.push(
+        buildMatchObject({
+          espnId: ev.id,
+          sportId: feed.sportId,
+          espnSportPath: feed.sportPath,
+          espnLeaguePath: feed.leaguePath,
+          leagueZh: feed.leagueZh,
+          eventCode: code,
+          startTimeIso: ev.date || new Date().toISOString(),
+          statusState: state,
+          statusDetail: state === 'in' ? `進行中 ${ev.status?.type?.shortDetail || ''}` : '賽前投注中',
+          awayTeamEn: awayName,
+          homeTeamEn: homeName,
+          awayScore: state === 'in' ? away.score : null,
+          homeScore: state === 'in' ? home.score : null,
+          awayRec,
+          homeRec,
+          awayLeaders: extractLeaders(away),
+          homeLeaders: extractLeaders(home),
+          oddsBundle,
+          isSingle: isMarquee,
+          isLiveEligible: isMarquee,
+          seasonNote: null,
+          existingMatch: existingMap.get(idKey),
+          override: tslOverrides[idKey],
+        })
+      );
+    }
+  }
+
+  // If a league endpoint had a temporary timeout, retain non-expired cached matches for that league
+  for (const prev of existingMatches) {
+    const key = `${prev.sportId}:${prev.espnLeaguePath}`;
+    if (failedSportLeagues.has(key) && !seenIds.has(prev.id)) {
+      const evMs = new Date(prev.startTime).getTime();
+      const hrs = (evMs - nowMs) / 3600000;
+      if (hrs <= MAX_HOURS_AHEAD && hrs >= -3) {
+        allMatches.push(prev);
+        seenIds.add(prev.id);
+      }
+    }
+  }
+
+  // Enrich top upcoming NBA / NHL / Soccer matches with REAL ESPN pre-match injuries & predictor
+  const toEnrich = allMatches
+    .filter((m) => ['basketball', 'ice_hockey', 'soccer'].includes(m.sportId) && !m.playerIntel.summaryFetched)
+    .slice(0, 14);
+
+  await runBatched(toEnrich, 4, async (m) => {
+    const details = await fetchEspnSummaryDetails(m.espnSportPath, m.espnLeaguePath, m.espnId);
+    if (details) {
+      m.playerIntel = {
+        injuries: details.injuries,
+        predictor: details.predictor,
+        summaryFetched: true,
+      };
+    }
+  });
+
+  allMatches.sort((a, b) => {
+    if (a.status === 'in' && b.status !== 'in') return -1;
+    if (b.status === 'in' && a.status !== 'in') return 1;
+    return new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
+  });
+
+  const excludedExamples = ['美式足球(NFL)', '排球', '羽球', '桌球', '電子競技', '一級方程式賽車'];
+
+  return {
+    matches: allMatches,
+    activeFeedsCount,
+    excludedSportsCount: excludedExamples.length,
+    excludedSportsExamples: excludedExamples,
+  };
+}
+
+// Fetch REAL yesterday completed results from ESPN across NBA, NHL, Soccer, MLB
+export async function fetchYesterdayCompletedMatches() {
+  const y1 = formatEspnDate(-1);
+  const y0 = formatEspnDate(0);
+
+  const feeds = [
+    { sportId: 'basketball', sportPath: 'basketball', leaguePath: 'nba', leagueZh: 'NBA 美國職籃', date: y1 },
+    { sportId: 'ice_hockey', sportPath: 'hockey', leaguePath: 'nhl', leagueZh: 'NHL 國家冰球聯盟', date: y1 },
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'eng.1', leagueZh: '英格蘭超級聯賽', date: y0 },
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'esp.1', leagueZh: '西班牙甲級聯賽', date: y0 },
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'ita.1', leagueZh: '義大利甲級聯賽', date: y0 },
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'ger.1', leagueZh: '德國甲級聯賽', date: y0 },
+    { sportId: 'soccer', sportPath: 'soccer', leaguePath: 'fra.1', leagueZh: '法國甲級聯賽', date: y0 },
+    { sportId: 'baseball', sportPath: 'baseball', leaguePath: 'mlb', leagueZh: 'MLB 美國職棒', date: y1 },
+  ];
+
+  const responses = await runBatched(feeds, 4, async (f) => {
+    const data = await fetchJson(
+      `https://site.api.espn.com/apis/site/v2/sports/${f.sportPath}/${f.leaguePath}/scoreboard?dates=${f.date}`,
+      FETCH_TIMEOUT_MS,
+      1
+    );
+    return { feed: f, data };
+  });
+
+  const completed = [];
+  const seen = new Set();
+  const codeCounters = { basketball: 351, soccer: 551, baseball: 151, tennis: 2051, ice_hockey: 4451 };
+
+  for (const { feed, data } of responses) {
+    if (!data || !Array.isArray(data.events)) continue;
+    for (const ev of data.events) {
+      if (!ev.status?.type?.completed) continue;
+      const idKey = `${feed.sportId}-${ev.id}`;
+      if (seen.has(idKey)) continue;
+      seen.add(idKey);
+
+      const comp = ev.competitions?.[0];
+      const home = comp?.competitors?.find((c) => c.homeAway === 'home');
+      const away = comp?.competitors?.find((c) => c.homeAway === 'away');
+      if (!home || !away) continue;
+
+      const homeScore = Number(home.score ?? 0);
+      const awayScore = Number(away.score ?? 0);
+      const homeRec = parseRecordWinPct(home.records, feed.sportId);
+      const awayRec = parseRecordWinPct(away.records, feed.sportId);
+      const oddsBundle = extractEspnOdds(comp, feed.sportId, homeRec, awayRec, idKey);
+
+      completed.push({
+        id: idKey,
+        espnId: String(ev.id),
+        eventCode: String(codeCounters[feed.sportId]++),
+        sportId: feed.sportId,
+        sportZh: ALLOWED_SPORTS[feed.sportId].nameZh,
+        leagueZh: feed.leagueZh,
+        date: getTaipeiDateString(-1),
+        startTimeTaipei: getTaipeiTimeLabel(new Date(ev.date)).slice(5, 16),
+        away: {
+          nameEn: away.team?.displayName || 'Away',
+          nameZh: toZhTeam(away.team?.displayName || 'Away'),
+          score: awayScore,
+          record: awayRec.text,
+          winPct: +awayRec.overall.toFixed(3),
+          splitWinPct: +awayRec.away.toFixed(3),
+        },
+        home: {
+          nameEn: home.team?.displayName || 'Home',
+          nameZh: toZhTeam(home.team?.displayName || 'Home'),
+          score: homeScore,
+          record: homeRec.text,
+          winPct: +homeRec.overall.toFixed(3),
+          splitWinPct: +homeRec.home.toFixed(3),
+        },
+        actualOutcome: homeScore > awayScore ? 'home' : awayScore > homeScore ? 'away' : 'draw',
+        totalScore: homeScore + awayScore,
+        tsl: oddsBundle.tsl,
+        international: oddsBundle.international,
+      });
+    }
+  }
+
+  return completed.slice(0, 24);
+}

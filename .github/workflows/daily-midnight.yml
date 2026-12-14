@@ -1,0 +1,21 @@
+name: Daily 00:00 Taipei Prediction & Rolling Adjustment
+
+on:
+  schedule:
+    # 16:00 UTC = 00:00 Asia/Taipei (每日台灣時間上午 00:00)
+    - cron: '0 16 * * *'
+  workflow_dispatch:
+
+jobs:
+  trigger-midnight-cycle:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Trigger 00:00 settlement, rolling weights & today predictions
+        env:
+          APP_URL: ${{ vars.APP_URL }}
+        run: |
+          if [ -z "$APP_URL" ]; then
+            echo "Set repository variable APP_URL (e.g. https://tsl-sports-analytics.onrender.com) in Settings -> Secrets and variables -> Actions -> Variables."
+            exit 0
+          fi
+          curl -fsSL --retry 3 --retry-delay 15 -X POST "${APP_URL%/}/api/daily-cycle/run"

@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: tsl-sports-analytics
+    runtime: node
+    plan: free
+    buildCommand: npm install
+    startCommand: npm start
+    envVars:
+      - key: TZ
+        value: Asia/Taipei
+      - key: NODE_ENV
+        value: production
