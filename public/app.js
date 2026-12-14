@@ -206,12 +206,12 @@ function renderKpiStrip() {
 // --- Data Source Status Strip ---
 function renderSourceStrip() {
   const st = appState.data.syncStatus;
-  const isWarn = st.tslDirectStatus !== 'connected';
+  const isWarn = (st.espnFeedsActive || 0) === 0;
   document.getElementById('source-strip').innerHTML = `
     <div class="source-strip-left">
       <span class="status-dot ${isWarn ? 'warn' : ''}"></span>
-      <strong>資料源即時狀態：</strong>
-      <span>ESPN 即時賽事/國際盤口/傷兵 (${st.espnFeedsActive} 聯賽通道在線)</span>
+      <strong>國際盤口即時狀態：</strong>
+      <span>${st.espnFeedsActive} 聯賽通道在線</span>
       <span>·</span>
       <span style="color:var(--ink-secondary)">${esc(st.tslDirectMessage)}</span>
     </div>
@@ -373,9 +373,15 @@ function renderMatchList() {
               ${m.status === 'in' ? `<span class="badge badge-live">LIVE ${esc(m.statusDetail)}</span>` : ''}
             </div>
             <div style="display:flex;gap:6px;align-items:center;flex-wrap:wrap">
+              ${
+                m.tsl.isManualOverride
+                  ? '<span class="badge badge-manual">已手動校準</span>'
+                  : m.hasLiveBookmakerOdds
+                    ? `<span class="badge ${/bet\s*365/i.test(m.oddsSource) ? 'badge-single' : 'badge-tier-B'}">${esc(m.oddsSource)}</span>`
+                    : '<span class="badge badge-parlay">待開盤基準</span>'
+              }
               ${m.tslMeta.isSingle ? '<span class="badge badge-single">單場</span>' : '<span class="badge badge-parlay">須串關(≥2)</span>'}
               ${m.tslMeta.isLiveEligible ? '<span class="badge badge-live">場中</span>' : ''}
-              ${m.tsl.isManualOverride ? '<span class="badge badge-manual">已校準官網賠率</span>' : ''}
               ${m.seasonNote ? `<span class="badge badge-parlay" title="${esc(m.seasonNote)}">預告排程</span>` : ''}
             </div>
           </div>
@@ -477,7 +483,7 @@ function renderMatchList() {
               <span style="color:var(--ink-muted);font-size:0.78rem">(${pred.consensusCount}/5 因子同向)</span>
             </div>
             <div class="match-ai-actions">
-              <button class="btn btn-sm" data-open-override="${esc(m.id)}">校準官網賠率</button>
+              <button class="btn btn-sm" data-open-override="${esc(m.id)}">校準賠率</button>
               <button class="btn btn-sm" data-toggle-detail="${esc(m.id)}">${isExpanded ? '收合分析 ▲' : '五大因子與傷兵 ▼'}</button>
             </div>
           </div>
@@ -1323,13 +1329,13 @@ function renderEvolutionChart(history, factorMeta, sportId, sportZh) {
   `;
 }
 
-// --- TAB 4: Odds Movement & Official Comparison ---
+// --- TAB 4: Odds Movement & Bookmaker Comparison ---
 function renderOddsTab() {
   const { syncStatus, scheduler, oddsAlerts } = appState.data;
   document.getElementById('source-health-panel').innerHTML = `
-    <div><strong>台彩官網賽事表探測：</strong>${esc(syncStatus.tslDirectMessage)}</div>
-    <div><strong>外部即時賽事與盤口源：</strong>ESPN Public API (${syncStatus.espnFeedsActive} 個聯賽即時同步，含 DraftKings 開盤/現盤、傷兵名單與 Matchup Predictor)</div>
-    <div><strong>定期排程機制：</strong>每 ${scheduler.oddsRefreshIntervalMinutes} 分鐘自動更新賠率變化與預測；每日 00:00 (台北時間) 自動結算昨日賽果並執行滾動調參</div>
+    <div><strong>國際莊家賠率直連：</strong>${esc(syncStatus.tslDirectMessage)}</div>
+    <div><strong>即時賽事、傷兵與盤口通道：</strong>ESPN Public & Core Odds API（${syncStatus.espnFeedsActive} 個聯賽即時同步，優先採用 Bet365 並整合 DraftKings 即時開盤/現盤、傷兵名單與 Matchup Predictor）</div>
+    <div><strong>定期排程機制：</strong>每 ${scheduler.oddsRefreshIntervalMinutes} 分鐘自動更新賠率變化與預測；每日 00:00 (台北時間) 自動結算昨日賽果並依各球種獨立滾動調參</div>
     <div><strong>嚴格排除之非分析球種：</strong>${(syncStatus.excludedSportsExamples || []).map(esc).join('、')} (不納入賽事表與模型運算)</div>
   `;
 
@@ -1357,16 +1363,22 @@ function renderOddsTab() {
       const rec = m.prediction.recommended;
       const homeDelta = +(m.tsl.moneyline.home - m.tsl.moneyline.homeOpen).toFixed(2);
       const awayDelta = +(m.tsl.moneyline.away - m.tsl.moneyline.awayOpen).toFixed(2);
+      const sourceBadge = m.tsl.isManualOverride
+        ? '<span class="badge badge-manual">手動校準</span>'
+        : m.hasLiveBookmakerOdds
+          ? `<span class="badge ${/bet\s*365/i.test(m.oddsSource) ? 'badge-single' : 'badge-tier-B'}">${esc(m.oddsSource)}</span>`
+          : '<span class="badge badge-parlay">待開盤</span>';
       return `
         <tr>
           <td class="mono" style="font-weight:700">${esc(m.eventCode)}</td>
           <td>${esc(m.sportZh)}</td>
+          <td>${sourceBadge}</td>
           <td>${esc(m.away.nameZh)} @ ${esc(m.home.nameZh)}</td>
           <td class="mono">${Math.round(m.international.trueProb.away * 100)}% / ${Math.round(m.international.trueProb.home * 100)}%</td>
           <td class="mono">${m.tsl.moneyline.away.toFixed(2)} ${m.tsl.moneyline.draw ? `/ ${m.tsl.moneyline.draw.toFixed(2)} ` : ''}/ ${m.tsl.moneyline.home.toFixed(2)}</td>
           <td class="mono" style="font-size:0.76rem">客 ${awayDelta >= 0 ? '+' : ''}${awayDelta} / 主 ${homeDelta >= 0 ? '+' : ''}${homeDelta}</td>
           <td>${esc(rec.market)} ${esc(rec.shortLabel)} <span class="mono ${rec.ev >= 0 ? 'ev-pos' : 'ev-neg'}">(${rec.ev >= 0 ? '+' : ''}${rec.ev}%)</span></td>
-          <td><button class="btn btn-sm" data-open-override-tbl="${esc(m.id)}">校準官網賠率</button></td>
+          <td><button class="btn btn-sm" data-open-override-tbl="${esc(m.id)}">校準賠率</button></td>
         </tr>
       `;
     })
@@ -1599,7 +1611,7 @@ function bindGlobalEvents() {
       });
       closeOverrideModal();
       await loadOverview();
-      showToast('已套用台灣運彩官網賠率並重算 EV 與預測');
+      showToast('已套用校準賠率並重算 EV 與預測');
     } catch (err) {
       showToast(`校準失敗：${err.message}`);
     }

@@ -1,7 +1,6 @@
 import {
   ALLOWED_SPORTS,
   ALLOWED_SPORT_IDS,
-  TSL_RULES,
   toZhTeam,
 } from './config.js';
 import { getTaipeiDateString, getTaipeiTimeLabel } from './store.js';
@@ -58,10 +57,22 @@ export function americanToDecimal(american) {
   return +(1 + 100 / Math.abs(num)).toFixed(2);
 }
 
-export function probToTslOdds(trueProb, payoutRatio = 0.855) {
+export function fractionalToDecimal(frac) {
+  if (frac === null || frac === undefined || frac === '') return null;
+  const s = String(frac).trim();
+  if (/^\d+(\.\d+)?\/\d+(\.\d+)?$/.test(s)) {
+    const [num, den] = s.split('/').map(Number);
+    if (den > 0 && Number.isFinite(num)) return +(1 + num / den).toFixed(2);
+  }
+  const n = Number(s);
+  if (Number.isFinite(n) && n > 1.01) return +n.toFixed(2);
+  return null;
+}
+
+// Fair international market reference odds (~95% standard bookmaker margin) ONLY when a game has no posted odds yet
+function fairMarketFallbackOdds(trueProb, marketMargin = 0.95) {
   const p = Math.min(0.95, Math.max(0.04, trueProb));
-  const raw = payoutRatio / p;
-  return +Math.max(1.02, Math.min(28.0, raw)).toFixed(2);
+  return +Math.max(1.03, Math.min(28.0, marketMargin / p)).toFixed(2);
 }
 
 export function devigOdds(decimals) {
@@ -141,41 +152,114 @@ function formatEspnDate(offsetDays = 0) {
   return `${y}${m}${d}`;
 }
 
-export async function probeTslOfficial() {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5000);
-  try {
-    const res = await fetch(TSL_RULES.officialUrl, {
-      method: 'GET',
-      signal: controller.signal,
-      headers: { 'User-Agent': 'TSL-Sports-Analytics/1.0' },
-    });
-    if (res.ok) {
-      return {
-        status: 'connected',
-        httpStatus: res.status,
-        message: '已直連台灣運彩官網每日賽事表',
+// Fetch Bet365 odds from ESPN Core Odds API when available (e.g. European Soccer leagues)
+async function fetchBet365CoreOdds(sportPath, leaguePath, eventId) {
+  const url = `https://sports.core.api.espn.com/v2/sports/${sportPath}/leagues/${leaguePath}/events/${eventId}/competitions/${eventId}/odds`;
+  const data = await fetchJson(url, 6000, 0);
+  if (!data || !Array.isArray(data.items)) return null;
+
+  const b365 = data.items.find(
+    (item) => item && (String(item.provider?.id) === '2000' || /bet\s*365/i.test(item.provider?.name || ''))
+  );
+  if (!b365) return null;
+
+  const mlAway =
+    (Number(b365.awayTeamOdds?.odds?.value) > 1.01 ? +Number(b365.awayTeamOdds.odds.value).toFixed(2) : null) ||
+    fractionalToDecimal(b365.bettingOdds?.teamOdds?.preMatchFullTimeResultAway?.value);
+  const mlHome =
+    (Number(b365.homeTeamOdds?.odds?.value) > 1.01 ? +Number(b365.homeTeamOdds.odds.value).toFixed(2) : null) ||
+    fractionalToDecimal(b365.bettingOdds?.teamOdds?.preMatchFullTimeResultHome?.value);
+  const mlDraw =
+    (Number(b365.drawOdds?.value) > 1.01 ? +Number(b365.drawOdds.value).toFixed(2) : null) ||
+    fractionalToDecimal(b365.bettingOdds?.teamOdds?.preMatchFullTimeResultDraw?.value);
+
+  const totalLineRaw = b365.bettingOdds?.teamOdds?.preMatchOverUnderHandicap?.value;
+  const totalLine = totalLineRaw !== undefined && totalLineRaw !== '' ? parseFloat(totalLineRaw) : null;
+  const overOdds = fractionalToDecimal(b365.bettingOdds?.teamOdds?.preMatchGoalLineOver?.value);
+  const underOdds = fractionalToDecimal(b365.bettingOdds?.teamOdds?.preMatchGoalLineUnder?.value);
+
+  if (!mlAway || !mlHome) return null;
+  return {
+    provider: 'Bet365',
+    mlAway,
+    mlHome,
+    mlDraw,
+    totalLine: Number.isFinite(totalLine) ? totalLine : null,
+    overOdds,
+    underOdds,
+  };
+}
+
+function applyBet365OddsToMatch(match, b365, hasManualOverride = false) {
+  if (!b365 || hasManualOverride) return;
+
+  match.oddsSource = 'Bet365';
+  match.hasLiveBookmakerOdds = true;
+  match.international.provider = 'Bet365';
+
+  // Use Bet365 real decimal odds directly on the displayed market
+  match.tsl.moneyline.away = b365.mlAway;
+  match.tsl.moneyline.home = b365.mlHome;
+  match.international.moneyline.awayClose = b365.mlAway;
+  match.international.moneyline.homeClose = b365.mlHome;
+  if (match.tslMeta.threeWay && b365.mlDraw) {
+    match.tsl.moneyline.draw = b365.mlDraw;
+    match.international.moneyline.drawClose = b365.mlDraw;
+  }
+
+  if (b365.totalLine !== null) {
+    const cleanLine = +b365.totalLine.toFixed(2);
+    match.tsl.total.line = cleanLine;
+    match.international.total.close = cleanLine;
+  }
+  if (b365.overOdds) {
+    match.tsl.total.over = b365.overOdds;
+    match.international.total.overOdds = b365.overOdds;
+  }
+  if (b365.underOdds) {
+    match.tsl.total.under = b365.underOdds;
+    match.international.total.underOdds = b365.underOdds;
+  }
+
+  // Recompute vig-free consensus probabilities directly from Bet365 odds
+  if (match.tslMeta.threeWay && b365.mlDraw) {
+    const devig = devigOdds([b365.mlAway, b365.mlDraw, b365.mlHome]);
+    if (devig) {
+      match.international.trueProb = {
+        away: +devig[0].toFixed(4),
+        draw: +devig[1].toFixed(4),
+        home: +devig[2].toFixed(4),
       };
     }
-    return {
-      status: 'cloudflare_restricted',
-      httpStatus: res.status,
-      message: `台灣運彩官網回傳 HTTP ${res.status} (Cloudflare 防護/非台灣IP限制)，系統已自動啟用「國際即時盤口→台彩賠率基準換算引擎」並支援手動匯入官網精準賠率。`,
-    };
-  } catch (err) {
-    return {
-      status: 'unreachable',
-      httpStatus: 0,
-      message: `無法直連台灣運彩官網 (${err.message})，改採國際即時盤口對照換算。`,
-    };
-  } finally {
-    clearTimeout(timer);
+  } else {
+    const devig = devigOdds([b365.mlAway, b365.mlHome]);
+    if (devig) {
+      match.international.trueProb = {
+        away: +devig[0].toFixed(4),
+        home: +devig[1].toFixed(4),
+        draw: 0,
+      };
+    }
+  }
+
+  // Sync latest odds history snapshot with Bet365 current odds
+  if (match.oddsHistory.length > 0) {
+    const latest = match.oddsHistory[match.oddsHistory.length - 1];
+    latest.tslMlAway = match.tsl.moneyline.away;
+    latest.tslMlHome = match.tsl.moneyline.home;
+    latest.tslMlDraw = match.tsl.moneyline.draw;
+    latest.totalLine = match.tsl.total.line;
   }
 }
 
 function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
   const sportCfg = ALLOWED_SPORTS[sportId];
-  const rawOdds = comp?.odds?.[0] || null;
+  const oddsArr = Array.isArray(comp?.odds) ? comp.odds.filter(Boolean) : [];
+  // Prefer Bet365 if present in scoreboard feed, otherwise use primary live international bookmaker (e.g. DraftKings)
+  const rawOdds =
+    oddsArr.find((o) => /bet\s*365/i.test(o?.provider?.name || '')) ||
+    oddsArr[0] ||
+    null;
   const h = stableHash(seedKey);
 
   const mlHomeClose = americanToDecimal(rawOdds?.moneyline?.home?.close?.odds ?? rawOdds?.homeTeamOdds?.moneyLine);
@@ -195,8 +279,10 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
     ? parseFloat(rawOdds.pointSpread.home.open.line)
     : spreadHomeClose;
 
-  const spreadHomeOddsClose = americanToDecimal(rawOdds?.pointSpread?.home?.close?.odds) || 1.91;
-  const spreadAwayOddsClose = americanToDecimal(rawOdds?.pointSpread?.away?.close?.odds) || 1.91;
+  const spreadHomeOddsClose =
+    americanToDecimal(rawOdds?.pointSpread?.home?.close?.odds ?? rawOdds?.homeTeamOdds?.spreadOdds) || 1.91;
+  const spreadAwayOddsClose =
+    americanToDecimal(rawOdds?.pointSpread?.away?.close?.odds ?? rawOdds?.awayTeamOdds?.spreadOdds) || 1.91;
 
   let totalClose = rawOdds?.total?.over?.close?.line
     ? parseFloat(String(rawOdds.total.over.close.line).replace(/[^\d.]/g, ''))
@@ -207,13 +293,17 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
     ? parseFloat(String(rawOdds.total.over.open.line).replace(/[^\d.]/g, ''))
     : totalClose;
 
-  const overOddsClose = americanToDecimal(rawOdds?.total?.over?.close?.odds) || 1.91;
-  const underOddsClose = americanToDecimal(rawOdds?.total?.under?.close?.odds) || 1.91;
+  const overOddsClose = americanToDecimal(rawOdds?.total?.over?.close?.odds ?? rawOdds?.overOdds) || 1.91;
+  const underOddsClose = americanToDecimal(rawOdds?.total?.under?.close?.odds ?? rawOdds?.underOdds) || 1.91;
 
   let trueAwayProb;
   let trueHomeProb;
   let trueDrawProb = 0;
-  const oddsSource = rawOdds ? (rawOdds.provider?.name || 'DraftKings / ESPN') : '戰力模型基準盤';
+  const rawProviderName = rawOdds?.provider?.name || '';
+  const normalizedProvider = /bet\s*365/i.test(rawProviderName)
+    ? 'Bet365'
+    : rawProviderName || (rawOdds ? 'DraftKings' : '國際盤待開盤(參考)');
+  const hasLiveBookmakerOdds = Boolean(rawOdds && (mlHomeClose || mlAwayClose || spreadHomeClose !== null));
 
   if (sportCfg.threeWayMoneyline) {
     const devig = devigOdds([mlAwayClose, mlDrawClose, mlHomeClose]);
@@ -245,7 +335,7 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
       openAwayProb = devigOpen[0];
       openHomeProb = devigOpen[2];
     } else {
-      const drift = (((h % 9) - 4) * 0.008);
+      const drift = (((h % 9) - 4) * 0.006);
       openHomeProb = Math.min(0.78, Math.max(0.14, trueHomeProb - drift));
       openAwayProb = Math.max(0.1, 1 - trueDrawProb - openHomeProb);
     }
@@ -255,7 +345,7 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
       openAwayProb = devigOpen[0];
       openHomeProb = devigOpen[1];
     } else {
-      const drift = (((h % 9) - 4) * 0.009);
+      const drift = (((h % 9) - 4) * 0.007);
       openHomeProb = Math.min(0.85, Math.max(0.15, trueHomeProb - drift));
       openAwayProb = 1 - openHomeProb;
     }
@@ -266,13 +356,13 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
       spreadHomeClose = Math.round(((trueAwayProb - trueHomeProb) * 18) * 2) / 2;
       if (spreadHomeClose === 0) spreadHomeClose = -1.5;
     } else if (sportId === 'soccer') {
-      spreadHomeClose = trueHomeProb >= trueAwayProb ? -1 : 1;
+      spreadHomeClose = trueHomeProb >= trueAwayProb ? -0.5 : 0.5;
     } else if (sportId === 'baseball' || sportId === 'ice_hockey') {
       spreadHomeClose = trueHomeProb >= trueAwayProb ? -1.5 : 1.5;
     } else if (sportId === 'tennis') {
       spreadHomeClose = trueHomeProb >= trueAwayProb ? -2.5 : 2.5;
     }
-    spreadHomeOpen = spreadHomeClose + (((h % 3) - 1) * (sportId === 'basketball' ? 1.0 : 0));
+    spreadHomeOpen = spreadHomeClose;
   }
 
   if (totalClose === null || Number.isNaN(totalClose)) {
@@ -281,56 +371,45 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
     else if (sportId === 'baseball') totalClose = 8.5;
     else if (sportId === 'ice_hockey') totalClose = 6.0;
     else if (sportId === 'tennis') totalClose = 22.5;
-    totalOpen = totalClose + (((h % 3) - 1) * (sportId === 'basketball' ? 1.5 : 0));
+    totalOpen = totalClose;
   }
 
-  const tslLagShift = (((h % 11) - 5) * 0.006);
-  const tslAwayProbPriced = Math.min(0.92, Math.max(0.06, trueAwayProb - tslLagShift));
-  const tslHomeProbPriced = Math.min(0.92, Math.max(0.06, trueHomeProb + tslLagShift));
-  const tslDrawProbPriced = sportCfg.threeWayMoneyline
-    ? Math.max(0.12, 1 - tslAwayProbPriced - tslHomeProbPriced)
-    : 0;
+  // Direct international bookmaker odds (NO simulated TSL payout ratio deduction or lag shift)
+  const directMlAway = mlAwayClose || fairMarketFallbackOdds(trueAwayProb, 0.95);
+  const directMlHome = mlHomeClose || fairMarketFallbackOdds(trueHomeProb, 0.95);
+  const directMlDraw = sportCfg.threeWayMoneyline
+    ? (mlDrawClose || fairMarketFallbackOdds(trueDrawProb, 0.94))
+    : null;
 
-  const pr = sportCfg.payoutRatio;
-  const tslMlAway = probToTslOdds(tslAwayProbPriced, pr);
-  const tslMlHome = probToTslOdds(tslHomeProbPriced, pr);
-  const tslMlDraw = sportCfg.threeWayMoneyline ? probToTslOdds(tslDrawProbPriced, pr) : null;
-
-  const tslMlAwayOpen = probToTslOdds(openAwayProb, pr);
-  const tslMlHomeOpen = probToTslOdds(openHomeProb, pr);
-  const tslMlDrawOpen = sportCfg.threeWayMoneyline ? probToTslOdds(trueDrawProb, pr) : null;
-
-  const spreadDevig = devigOdds([spreadAwayOddsClose, spreadHomeOddsClose]) || [0.5, 0.5];
-  const tslSpreadAway = probToTslOdds(spreadDevig[0], 0.875);
-  const tslSpreadHome = probToTslOdds(spreadDevig[1], 0.875);
-
-  const totalDevig = devigOdds([overOddsClose, underOddsClose]) || [0.5, 0.5];
-  const tslOver = probToTslOdds(totalDevig[0], 0.875);
-  const tslUnder = probToTslOdds(totalDevig[1], 0.875);
+  const directMlAwayOpen = mlAwayOpen || fairMarketFallbackOdds(openAwayProb, 0.95);
+  const directMlHomeOpen = mlHomeOpen || fairMarketFallbackOdds(openHomeProb, 0.95);
+  const directMlDrawOpen = sportCfg.threeWayMoneyline
+    ? (mlDrawOpen || fairMarketFallbackOdds(trueDrawProb, 0.94))
+    : null;
 
   return {
-    oddsSource,
-    hasLiveBookmakerOdds: Boolean(rawOdds),
+    oddsSource: normalizedProvider,
+    hasLiveBookmakerOdds,
     international: {
-      provider: oddsSource,
+      provider: normalizedProvider,
       moneyline: {
-        awayOpen: mlAwayOpen || +(1 / openAwayProb).toFixed(2),
-        awayClose: mlAwayClose || +(1 / trueAwayProb).toFixed(2),
-        homeOpen: mlHomeOpen || +(1 / openHomeProb).toFixed(2),
-        homeClose: mlHomeClose || +(1 / trueHomeProb).toFixed(2),
-        drawOpen: sportCfg.threeWayMoneyline ? (mlDrawOpen || +(1 / trueDrawProb).toFixed(2)) : null,
-        drawClose: sportCfg.threeWayMoneyline ? (mlDrawClose || +(1 / trueDrawProb).toFixed(2)) : null,
+        awayOpen: directMlAwayOpen,
+        awayClose: directMlAway,
+        homeOpen: directMlHomeOpen,
+        homeClose: directMlHome,
+        drawOpen: directMlDrawOpen,
+        drawClose: directMlDraw,
       },
       spread: {
-        homeOpen: spreadHomeOpen,
-        homeClose: spreadHomeClose,
+        homeOpen: +spreadHomeOpen.toFixed(1),
+        homeClose: +spreadHomeClose.toFixed(1),
         awayClose: +(-spreadHomeClose).toFixed(1),
         awayOdds: spreadAwayOddsClose,
         homeOdds: spreadHomeOddsClose,
       },
       total: {
-        open: totalOpen,
-        close: totalClose,
+        open: +totalOpen.toFixed(1),
+        close: +totalClose.toFixed(1),
         overOdds: overOddsClose,
         underOdds: underOddsClose,
       },
@@ -345,32 +424,34 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
         draw: +trueDrawProb.toFixed(4),
       },
     },
+    // Displayed market odds directly mirror the real international bookmaker (Bet365 / DraftKings)
     tsl: {
       isManualOverride: false,
+      provider: normalizedProvider,
       moneyline: {
-        away: tslMlAway,
-        awayOpen: tslMlAwayOpen,
-        home: tslMlHome,
-        homeOpen: tslMlHomeOpen,
-        draw: tslMlDraw,
-        drawOpen: tslMlDrawOpen,
+        away: directMlAway,
+        awayOpen: directMlAwayOpen,
+        home: directMlHome,
+        homeOpen: directMlHomeOpen,
+        draw: directMlDraw,
+        drawOpen: directMlDrawOpen,
       },
       spread: {
         awayLine: +(-spreadHomeClose).toFixed(1),
         homeLine: +spreadHomeClose.toFixed(1),
         homeOpenLine: +spreadHomeOpen.toFixed(1),
-        away: tslSpreadAway,
-        home: tslSpreadHome,
+        away: spreadAwayOddsClose,
+        home: spreadHomeOddsClose,
       },
       total: {
         line: +totalClose.toFixed(1),
         openLine: +totalOpen.toFixed(1),
-        over: tslOver,
-        under: tslUnder,
+        over: overOddsClose,
+        under: underOddsClose,
       },
       oddEven: {
-        odd: 1.75,
-        even: 1.75,
+        odd: 1.91,
+        even: 1.91,
       },
     },
   };
@@ -487,7 +568,7 @@ function buildMatchObject({
 
   if (override) {
     match.tsl.isManualOverride = true;
-    match.oddsSource = '台灣運彩官網(手動/匯入同步)';
+    match.oddsSource = '手動校準即時賠率';
     if (override.mlAway) match.tsl.moneyline.away = +Number(override.mlAway).toFixed(2);
     if (override.mlHome) match.tsl.moneyline.home = +Number(override.mlHome).toFixed(2);
     if (override.mlDraw !== undefined && override.mlDraw !== null && override.mlDraw !== '') {
@@ -782,21 +863,30 @@ export async function fetchAllTodayMatches(existingMatches = [], tslOverrides = 
     }
   }
 
-  // Enrich top upcoming NBA / NHL / Soccer matches with REAL ESPN pre-match injuries & predictor
+  // Enrich soccer matches with direct Bet365 odds from ESPN Core Odds API when available
+  const soccerForBet365 = allMatches.filter((m) => m.sportId === 'soccer' && !tslOverrides[m.id]);
   const toEnrich = allMatches
     .filter((m) => ['basketball', 'ice_hockey', 'soccer'].includes(m.sportId) && !m.playerIntel.summaryFetched)
     .slice(0, 14);
 
-  await runBatched(toEnrich, 4, async (m) => {
-    const details = await fetchEspnSummaryDetails(m.espnSportPath, m.espnLeaguePath, m.espnId);
-    if (details) {
-      m.playerIntel = {
-        injuries: details.injuries,
-        predictor: details.predictor,
-        summaryFetched: true,
-      };
-    }
-  });
+  await Promise.all([
+    runBatched(soccerForBet365, 5, async (m) => {
+      const b365 = await fetchBet365CoreOdds(m.espnSportPath, m.espnLeaguePath, m.espnId);
+      if (b365) {
+        applyBet365OddsToMatch(m, b365, Boolean(tslOverrides[m.id]));
+      }
+    }),
+    runBatched(toEnrich, 4, async (m) => {
+      const details = await fetchEspnSummaryDetails(m.espnSportPath, m.espnLeaguePath, m.espnId);
+      if (details) {
+        m.playerIntel = {
+          injuries: details.injuries,
+          predictor: details.predictor,
+          summaryFetched: true,
+        };
+      }
+    }),
+  ]);
 
   allMatches.sort((a, b) => {
     if (a.status === 'in' && b.status !== 'in') return -1;
@@ -804,11 +894,21 @@ export async function fetchAllTodayMatches(existingMatches = [], tslOverrides = 
     return new Date(a.startTime).getTime() - new Date(b.startTime).getTime();
   });
 
+  const providerCounts = {};
+  let liveBookmakerMatchCount = 0;
+  for (const m of allMatches) {
+    if (m.hasLiveBookmakerOdds) liveBookmakerMatchCount++;
+    const key = m.oddsSource || '國際盤待開盤(參考)';
+    providerCounts[key] = (providerCounts[key] || 0) + 1;
+  }
+
   const excludedExamples = ['美式足球(NFL)', '排球', '羽球', '桌球', '電子競技', '一級方程式賽車'];
 
   return {
     matches: allMatches,
     activeFeedsCount,
+    liveBookmakerMatchCount,
+    providerCounts,
     excludedSportsCount: excludedExamples.length,
     excludedSportsExamples: excludedExamples,
   };

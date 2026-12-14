@@ -203,7 +203,7 @@ app.post('/api/tsl-override', (req, res) => {
   const prevHome = match.tsl.moneyline.home;
   const prevAway = match.tsl.moneyline.away;
   match.tsl.isManualOverride = true;
-  match.oddsSource = '台灣運彩官網(手動同步)';
+  match.oddsSource = '手動校準即時賠率';
 
   if (ov.mlAway) match.tsl.moneyline.away = +Number(ov.mlAway).toFixed(2);
   if (ov.mlHome) match.tsl.moneyline.home = +Number(ov.mlHome).toFixed(2);
@@ -229,7 +229,7 @@ app.post('/api/tsl-override', (req, res) => {
   // Record in odds history & alert feed
   const nowStamp = getTaipeiTimeLabel(new Date()).slice(11, 16);
   match.oddsHistory.push({
-    time: `${nowStamp}(官網)`,
+    time: `${nowStamp}(校準)`,
     tslMlAway: match.tsl.moneyline.away,
     tslMlHome: match.tsl.moneyline.home,
     tslMlDraw: match.tsl.moneyline.draw,
@@ -245,7 +245,7 @@ app.post('/api/tsl-override', (req, res) => {
     eventCode: match.eventCode,
     sportZh: match.sportZh,
     matchup: `${match.away.nameZh} @ ${match.home.nameZh}`,
-    detail: `已匯入台彩官網賠率：客 ${prevAway}→${match.tsl.moneyline.away} / 主 ${prevHome}→${match.tsl.moneyline.home}`,
+    detail: `已手動校準即時賠率：客 ${prevAway}→${match.tsl.moneyline.away} / 主 ${prevHome}→${match.tsl.moneyline.home}`,
     newPick: `${match.prediction.recommended.market} ${match.prediction.recommended.shortLabel}`,
     ev: match.prediction.recommended.ev,
   });

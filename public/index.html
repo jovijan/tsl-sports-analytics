@@ -8,8 +8,8 @@
   <meta name="apple-mobile-web-app-status-bar-style" content="default" />
   <meta name="apple-mobile-web-app-title" content="運彩智析" />
   <link rel="manifest" href="/manifest.json" />
-  <title>運彩智析 TSL Pro｜台灣運彩五大球種即時盤口與滾動式預測分析</title>
-  <meta name="description" content="以台灣運彩官方賠率、玩法與串關規則為核心，專注籃球、足球、棒球、網球、美國冰球五大球種，結合歷史數據、盤口變化、資金流動、他網賠率與賽前球員分析，每日上午00:00自動結算並滾動調整權重。" />
+  <title>運彩智析 TSL Pro｜五大球種國際盤即時賠率與滾動式預測分析</title>
+  <meta name="description" content="專注籃球、足球、棒球、網球、美國冰球五大球種，直接採用 Bet365 / DraftKings 等國際主流莊家即時賠率，結合歷史數據、盤口變化、資金流動、國際盤賠率變化與賽前球員分析，每日上午00:00依各球種個別結算並滾動調整權重。" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@500;700&family=Noto+Sans+TC:wght@400;500;600;700;800&family=Plus+Jakarta+Sans:wght@500;600;700;800&display=swap" rel="stylesheet" />
@@ -23,7 +23,7 @@
         <div class="brand-emblem" aria-hidden="true">運彩</div>
         <div>
           <h1 class="brand-title">運彩智析 · TSL Pro</h1>
-          <span class="brand-subtitle">台灣運彩規則基準 · 籃球/足球/棒球/網球/美國冰球</span>
+          <span class="brand-subtitle">Bet365 / DraftKings 國際即時賠率 · 籃球/足球/棒球/網球/美國冰球</span>
         </div>
       </div>
 
@@ -31,7 +31,7 @@
         <button id="nav-coupons" class="nav-tab active" data-tab="coupons">今日賽事與預測</button>
         <button id="nav-yesterday" class="nav-tab" data-tab="yesterday">昨日結果與準確率</button>
         <button id="nav-model" class="nav-tab" data-tab="model">權重與滾動調參</button>
-        <button id="nav-odds" class="nav-tab" data-tab="odds">賠率異動與官網對照</button>
+        <button id="nav-odds" class="nav-tab" data-tab="odds">賠率異動與盤口對照</button>
       </nav>
 
       <div class="header-actions">
@@ -68,19 +68,19 @@
       <div id="source-strip" class="source-strip"></div>
 
       <div class="section-head">
-        <h2 class="section-title">今日 AI 串關推薦 (符合台灣運彩單場與過關規則)</h2>
-        <span class="section-sub">依 00:00 滾動更新後之五大因子權重自動篩選最高期望值組合</span>
+        <h2 class="section-title">今日 AI 串關推薦 (符合單場與過關規則)</h2>
+        <span class="section-sub">依 00:00 各球種獨立更新之五大因子權重與國際莊家賠率自動篩選最高期望值組合</span>
       </div>
       <div id="ai-parlay-grid" class="ai-parlay-grid"></div>
 
       <div class="coupons-workspace">
         <div>
           <div class="section-head">
-            <h2 class="section-title">台灣運彩每日賽事表與即時預測 <span id="match-count-label" class="section-sub"></span></h2>
-            <span class="section-sub">依台彩慣例「客隊在上 / 主隊在下」，點選任一賠率即可加入右側串關模擬單</span>
+            <h2 class="section-title">每日賽事表與國際盤即時賠率預測 <span id="match-count-label" class="section-sub"></span></h2>
+            <span class="section-sub">直接採用 Bet365 / DraftKings 等國際莊家賠率（客隊在上 / 主隊在下），點選即可加入右側串關模擬單</span>
           </div>
           <div id="match-list" class="match-list">
-            <div class="card-panel" style="text-align:center;color:var(--ink-muted)">正在同步即時賽事與盤口資料...</div>
+            <div class="card-panel" style="text-align:center;color:var(--ink-muted)">正在同步即時賽事與國際盤口資料...</div>
           </div>
         </div>
 
@@ -142,7 +142,7 @@
                 <th>客隊 @ 主隊</th>
                 <th>完賽比數</th>
                 <th>昨日推薦玩法</th>
-                <th>台彩賠率</th>
+                <th>國際盤賠率</th>
                 <th>預測勝率</th>
                 <th>結算</th>
                 <th>單注損益</th>
@@ -218,7 +218,7 @@
               <option value="historical_data">歷史數據</option>
               <option value="line_movement">盤口變化</option>
               <option value="money_flow">資金流動</option>
-              <option value="external_odds">他網賠率變化</option>
+              <option value="external_odds">國際盤賠率變化</option>
               <option value="player_analysis">賽前球員分析</option>
             </select>
             <input id="new-subitem-name" class="input-field" style="width:200px;padding:6px 10px;font-family:var(--font-sans)" placeholder="輸入新參考項目名稱..." required />
@@ -237,13 +237,13 @@
       </div>
     </section>
 
-    <!-- TAB 4: 賠率異動與官網對照 -->
+    <!-- TAB 4: 賠率異動與盤口對照 -->
     <section id="tab-odds" class="tab-panel">
       <div class="two-col-grid">
         <div class="card-panel">
           <div class="section-head">
-            <h3 class="section-title">台灣運彩官網與外部資料源連線狀態</h3>
-            <a href="https://www.sportslottery.com.tw/sportsbook/daily-coupons" target="_blank" rel="noopener noreferrer" class="btn btn-sm">開啟台彩官網賽事表 ↗</a>
+            <h3 class="section-title">國際莊家即時盤口連線狀態</h3>
+            <span class="badge badge-single">Bet365 / DraftKings 直連</span>
           </div>
           <div id="source-health-panel" style="font-size:0.84rem;display:flex;flex-direction:column;gap:8px"></div>
         </div>
@@ -259,8 +259,8 @@
 
       <div class="card-panel">
         <div class="section-head">
-          <h3 class="section-title">國際盤口 vs 台灣運彩賠率與期望值 (EV) 對照表</h3>
-          <span class="section-sub">點選「校準官網賠率」可輸入 sportslottery.com.tw 最新即時數字並即時重算 EV</span>
+          <h3 class="section-title">國際莊家即時賠率 (Bet365 / DraftKings) 與期望值 (EV) 對照表</h3>
+          <span class="section-sub">直接採用國際莊家原始即時賠率計算 EV；點選「校準賠率」亦可手動輸入其他盤口即時數字</span>
         </div>
         <div class="data-table-wrap">
           <table class="data-table">
@@ -268,12 +268,13 @@
               <tr>
                 <th>編號</th>
                 <th>球種</th>
+                <th>賠率來源</th>
                 <th>客隊 @ 主隊</th>
-                <th>國際盤去水勝率 (客/主)</th>
-                <th>台彩不讓分 (客/和/主)</th>
+                <th>去水真實勝率 (客/主)</th>
+                <th>即時不讓分 (客/和/主)</th>
                 <th>開盤→現盤變動</th>
                 <th>最佳玩法 / EV%</th>
-                <th>官網校準</th>
+                <th>手動校準</th>
               </tr>
             </thead>
             <tbody id="odds-compare-tbody"></tbody>
@@ -309,11 +310,11 @@
     </button>
   </nav>
 
-  <!-- Modal: 校準台彩官網即時賠率 -->
+  <!-- Modal: 手動校準即時盤口賠率 -->
   <div id="tsl-modal" class="modal-backdrop" role="dialog" aria-modal="true" aria-labelledby="modal-title">
     <div class="modal-sheet">
       <div class="modal-head">
-        <h3 id="modal-title" style="margin:0;font-size:1rem">匯入／校準台灣運彩官網即時賠率</h3>
+        <h3 id="modal-title" style="margin:0;font-size:1rem">手動校準即時盤口賠率</h3>
         <button id="modal-close" class="btn btn-ghost btn-sm" aria-label="關閉">✕</button>
       </div>
       <form id="tsl-override-form">
@@ -343,7 +344,7 @@
         </div>
         <div class="modal-foot">
           <button type="button" id="modal-cancel" class="btn">取消</button>
-          <button type="submit" class="btn btn-primary">套用官網賠率並重算預測</button>
+          <button type="submit" class="btn btn-primary">套用賠率並重算預測</button>
         </div>
       </form>
     </div>

@@ -7,7 +7,6 @@ import {
 import {
   fetchAllTodayMatches,
   fetchYesterdayCompletedMatches,
-  probeTslOfficial,
 } from './dataFetcher.js';
 import { generateAiParlays, predictMatch } from './predictionEngine.js';
 import {
@@ -472,13 +471,10 @@ export function recomputeAllPredictions(state) {
   state.aiParlays = generateAiParlays(state.matches);
 }
 
-// Periodic live data sync: updates TSL & external odds, detects odds changes, recalculates predictions
+// Periodic live data sync: updates direct international bookmaker odds (Bet365 / DraftKings), detects changes, recalculates predictions
 export async function syncLiveDataAndPredictions(state) {
   const prevById = new Map((state.matches || []).map((m) => [m.id, m]));
-  const [tslProbe, fetched] = await Promise.all([
-    probeTslOfficial(),
-    fetchAllTodayMatches(state.matches, state.tslOverrides),
-  ]);
+  const fetched = await fetchAllTodayMatches(state.matches, state.tslOverrides);
 
   const nowTaipei = getTaipeiTimeLabel(new Date());
   const newAlerts = [];
@@ -549,12 +545,24 @@ export async function syncLiveDataAndPredictions(state) {
     state.oddsAlerts = [...uniqueNew, ...(state.oddsAlerts || [])].slice(0, 30);
   }
 
+  const providerSummary = Object.entries(fetched.providerCounts || {})
+    .filter(([name]) => !name.includes('待開盤'))
+    .map(([name, cnt]) => `${name} ${cnt} 場`)
+    .join(' / ');
+  const liveCount = fetched.liveBookmakerMatchCount || 0;
+  const bookmakerMsg =
+    liveCount > 0
+      ? `已直連國際主流莊家即時盤口（${providerSummary || `共 ${liveCount} 場`}），網頁賠率直接採用原始莊家賠率。`
+      : '國際盤口通道在線，目前場次尚待莊家開盤。';
+
   state.syncStatus = {
     lastSyncAt: new Date().toISOString(),
     lastSyncTaipei: nowTaipei,
-    tslDirectStatus: tslProbe.status,
-    tslDirectHttp: tslProbe.httpStatus,
-    tslDirectMessage: tslProbe.message,
+    tslDirectStatus: 'connected',
+    tslDirectHttp: 200,
+    tslDirectMessage: bookmakerMsg,
+    liveBookmakerMatchCount: liveCount,
+    providerCounts: fetched.providerCounts || {},
     espnFeedsActive: fetched.activeFeedsCount,
     excludedSportsCount: fetched.excludedSportsCount,
     excludedSportsExamples: fetched.excludedSportsExamples,

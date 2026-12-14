@@ -82,7 +82,7 @@ export const FACTOR_META = {
     id: 'line_movement',
     nameZh: '盤口變化',
     shortZh: '盤口',
-    description: '台灣運彩讓分盤口位移、賠率即時跳動幅度與臨場盤勢變化。',
+    description: '國際莊家(Bet365/DraftKings)讓分盤口位移、賠率即時跳動幅度與臨場盤勢變化。',
     defaultWeight: 20.0,
     color: '#255c8a',
   },
@@ -96,9 +96,9 @@ export const FACTOR_META = {
   },
   external_odds: {
     id: 'external_odds',
-    nameZh: '他網賠率變化',
-    shortZh: '他網賠率',
-    description: '國際主流莊家(DraftKings/Pinnacle基準)開盤至現盤變動與台彩期望值價差(EV)。',
+    nameZh: '國際盤賠率變化',
+    shortZh: '國際賠率',
+    description: '國際主流莊家(Bet365/DraftKings)開盤至現盤變動、去水勝率與模型期望值價差(EV)。',
     defaultWeight: 22.0,
     color: '#0f766e',
   },
@@ -172,8 +172,8 @@ export const INITIAL_SUB_ITEMS = [
   { id: 'rest_altitude_split', factor: 'historical_data', nameZh: '背靠背與主場時差效應', status: 'candidate', weight: 0.9, rollingAccuracy: 57.5, sampleSize: 20, addedDate: null },
 
   // Line Movement
-  { id: 'tsl_spread_shift', factor: 'line_movement', nameZh: '台彩讓分盤口位移量', status: 'active', weight: 1.0, rollingAccuracy: 60.0, sampleSize: 40, addedDate: '2026-12-01' },
-  { id: 'tsl_odds_delta', factor: 'line_movement', nameZh: '台彩賠率降幅動能', status: 'active', weight: 1.0, rollingAccuracy: 57.8, sampleSize: 40, addedDate: '2026-12-01' },
+  { id: 'tsl_spread_shift', factor: 'line_movement', nameZh: '讓分盤口位移量', status: 'active', weight: 1.0, rollingAccuracy: 60.0, sampleSize: 40, addedDate: '2026-12-01' },
+  { id: 'tsl_odds_delta', factor: 'line_movement', nameZh: '主流莊家賠率降幅動能', status: 'active', weight: 1.0, rollingAccuracy: 57.8, sampleSize: 40, addedDate: '2026-12-01' },
   { id: 'total_line_move', factor: 'line_movement', nameZh: '大小分盤口升降訊號', status: 'active', weight: 0.9, rollingAccuracy: 54.6, sampleSize: 39, addedDate: '2026-12-01' },
   { id: 'late_steam_move', factor: 'line_movement', nameZh: '開賽前2小時急拉盤訊號', status: 'candidate', weight: 1.0, rollingAccuracy: 62.1, sampleSize: 24, addedDate: null },
 
@@ -185,7 +185,7 @@ export const INITIAL_SUB_ITEMS = [
 
   // External Odds
   { id: 'intl_open_to_close', factor: 'external_odds', nameZh: '國際盤開盤至現盤位移', status: 'active', weight: 1.05, rollingAccuracy: 63.2, sampleSize: 42, addedDate: '2026-12-01' },
-  { id: 'tsl_vs_intl_ev', factor: 'external_odds', nameZh: '國際盤對台彩EV價差', status: 'active', weight: 1.1, rollingAccuracy: 64.0, sampleSize: 42, addedDate: '2026-12-01' },
+  { id: 'tsl_vs_intl_ev', factor: 'external_odds', nameZh: '模型勝率與莊家賠率EV價差', status: 'active', weight: 1.1, rollingAccuracy: 64.0, sampleSize: 42, addedDate: '2026-12-01' },
   { id: 'vig_free_consensus', factor: 'external_odds', nameZh: '去水錢真實隱含勝率', status: 'active', weight: 1.0, rollingAccuracy: 60.7, sampleSize: 42, addedDate: '2026-12-01' },
   { id: 'asian_handicap_sync', factor: 'external_odds', nameZh: '亞洲盤水位與歐賠聯動', status: 'candidate', weight: 1.0, rollingAccuracy: 60.4, sampleSize: 25, addedDate: null },
 

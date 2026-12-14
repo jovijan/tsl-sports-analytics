@@ -83,19 +83,20 @@ export function predictMatch(match, model) {
 
   const homeDeltaTxt = +(tslHomeNow - tslHomeOpen).toFixed(2);
   const awayDeltaTxt = +(tslAwayNow - tslAwayOpen).toFixed(2);
-  let lineDirectionText = '台彩開盤至今盤口平穩，水位維持均衡';
+  const bookieName = match.oddsSource || match.international?.provider || '國際盤';
+  let lineDirectionText = `${bookieName} 開盤至今盤口平穩，水位維持均衡`;
   if (Math.abs(homeDeltaTxt) >= 0.02 || Math.abs(awayDeltaTxt) >= 0.02) {
     if (homeDeltaTxt <= -0.02) {
-      lineDirectionText = `台彩主隊賠率由 ${tslHomeOpen.toFixed(2)} 調降至 ${tslHomeNow.toFixed(2)}，盤勢支持主隊`;
+      lineDirectionText = `${bookieName} 主隊賠率由 ${tslHomeOpen.toFixed(2)} 調降至 ${tslHomeNow.toFixed(2)}，盤勢支持主隊`;
     } else if (awayDeltaTxt <= -0.02) {
-      lineDirectionText = `台彩客隊賠率由 ${tslAwayOpen.toFixed(2)} 調降至 ${tslAwayNow.toFixed(2)}，盤勢傾向客隊`;
+      lineDirectionText = `${bookieName} 客隊賠率由 ${tslAwayOpen.toFixed(2)} 調降至 ${tslAwayNow.toFixed(2)}，盤勢傾向客隊`;
     } else if (homeDeltaTxt >= 0.02) {
-      lineDirectionText = `台彩主隊賠率由 ${tslHomeOpen.toFixed(2)} 調升至 ${tslHomeNow.toFixed(2)}，資金壓力偏向客隊`;
+      lineDirectionText = `${bookieName} 主隊賠率由 ${tslHomeOpen.toFixed(2)} 調升至 ${tslHomeNow.toFixed(2)}，資金壓力偏向客隊`;
     } else {
-      lineDirectionText = `台彩客隊賠率由 ${tslAwayOpen.toFixed(2)} 調升至 ${tslAwayNow.toFixed(2)}，資金壓力偏向主隊`;
+      lineDirectionText = `${bookieName} 客隊賠率由 ${tslAwayOpen.toFixed(2)} 調升至 ${tslAwayNow.toFixed(2)}，資金壓力偏向主隊`;
     }
   } else if (Math.abs(spreadShift) >= 0.5) {
-    lineDirectionText = `台彩讓分盤口移動 ${spreadShift > 0 ? '+' : ''}${spreadShift.toFixed(1)} 分，反映盤面調整`;
+    lineDirectionText = `${bookieName} 讓分盤口移動 ${spreadShift > 0 ? '+' : ''}${spreadShift.toFixed(1)} 分，反映盤面調整`;
   }
 
   // --- FACTOR 3: 資金流動 (Money Flow / Sharp vs Public) ---
