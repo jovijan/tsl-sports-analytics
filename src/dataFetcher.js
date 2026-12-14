@@ -310,11 +310,17 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
     if (devig) {
       [trueAwayProb, trueDrawProb, trueHomeProb] = devig;
     } else {
-      const strengthDiff = (homeRec.overall - awayRec.overall) * 0.55 + 0.06;
+      const twoWay = devigOdds([mlAwayClose, mlHomeClose]);
       trueDrawProb = sportId === 'soccer' ? 0.27 : 0.22;
       const nonDraw = 1 - trueDrawProb;
-      trueHomeProb = Math.min(0.76, Math.max(0.14, nonDraw * (0.5 + strengthDiff)));
-      trueAwayProb = Math.max(0.1, nonDraw - trueHomeProb);
+      if (twoWay) {
+        trueAwayProb = +(nonDraw * twoWay[0]).toFixed(4);
+        trueHomeProb = +(nonDraw * twoWay[1]).toFixed(4);
+      } else {
+        const strengthDiff = (homeRec.overall - awayRec.overall) * 0.55 + 0.06;
+        trueHomeProb = Math.min(0.76, Math.max(0.14, nonDraw * (0.5 + strengthDiff)));
+        trueAwayProb = Math.max(0.1, nonDraw - trueHomeProb);
+      }
     }
   } else {
     const devig = devigOdds([mlAwayClose, mlHomeClose]);

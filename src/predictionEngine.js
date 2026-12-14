@@ -225,13 +225,33 @@ export function predictMatch(match, model) {
   const normAway = +(finalAwayProb / probSum).toFixed(4);
   const normDraw = threeWay ? +(finalDrawProb / probSum).toFixed(4) : 0;
 
-  // Compute Spread & Over/Under probabilities from ensemble edge & total movement
+  // Compute Spread & Over/Under probabilities anchored on vig-free bookmaker market odds
+  // (Crucial for asymmetric lines like NHL/MLB ±1.5 puck/run lines or Soccer ±0.5/±1.5!)
+  const calcTwoWayVigFree = (oddsA, oddsB) => {
+    if (oddsA > 1.01 && oddsB > 1.01) {
+      const impA = 1 / oddsA;
+      const impB = 1 / oddsB;
+      return [impA / (impA + impB), impB / (impA + impB)];
+    }
+    return [0.5, 0.5];
+  };
+
+  const [, baseSpreadHomeProb] = calcTwoWayVigFree(match.tsl.spread.away, match.tsl.spread.home);
   const modelVsIntlShift = normHome - intlHome;
-  const spreadHomeProb = clamp(0.5 + modelVsIntlShift * 1.45 + (spreadShift * 0.015), 0.3, 0.72);
+  const spreadHomeProb = clamp(
+    baseSpreadHomeProb + modelVsIntlShift * 0.85 + spreadShift * 0.012,
+    0.12,
+    0.88
+  );
   const spreadAwayProb = +(1 - spreadHomeProb).toFixed(4);
 
+  const [baseOverProb] = calcTwoWayVigFree(match.tsl.total.over, match.tsl.total.under);
   const totalShift = (match.tsl.total.line ?? 0) - (match.tsl.total.openLine ?? match.tsl.total.line ?? 0);
-  const overProb = clamp(0.5 + totalShift * 0.025 + (((seed >> 6) % 11) - 5) * 0.012, 0.34, 0.68);
+  const overProb = clamp(
+    baseOverProb + totalShift * 0.018 + (((seed >> 6) % 11) - 5) * 0.008,
+    0.18,
+    0.82
+  );
   const underProb = +(1 - overProb).toFixed(4);
 
   // Evaluate Expected Value (EV%) on every Taiwan Sports Lottery market option
