@@ -288,6 +288,257 @@ function applyBet365OddsToMatch(match, b365, hasManualOverride = false) {
   }
 }
 
+// Normalize team/player names for cross-bookmaker matching (ESPN <-> Kambi/Unibet)
+function normEntity(name) {
+  return String(name || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function teamNicknameMatch(espnName, kambiName) {
+  const a = normEntity(espnName);
+  const b = normEntity(kambiName);
+  if (!a || !b) return false;
+  if (a === b || a.includes(b) || b.includes(a)) return true;
+  const aLast = a.split(' ').pop();
+  const bLast = b.split(' ').pop();
+  return aLast.length >= 4 && aLast === bLast;
+}
+
+// Fetch live NHL 3-Way Regular Time (Away / Draw / Home), Puck Line & Total Goals from Unibet (Kambi)
+async function fetchKambiNhlOdds() {
+  const url =
+    'https://eu-offering-api.kambicdn.com/offering/v2018/ub/listView/ice_hockey/nhl/all/all/matches.json?lang=en_US&market=ZZ&useCombined=true';
+  const data = await fetchJson(url, 7000, 1);
+  if (!data || !Array.isArray(data.events)) return [];
+
+  const parsed = [];
+  for (const item of data.events) {
+    const ev = item?.event;
+    if (!ev || !ev.homeName || !ev.awayName) continue;
+    const offers = Array.isArray(item.betOffers) ? item.betOffers : [];
+
+    // 1. Regular Time 3-Way (OT_ONE = Home, OT_CROSS = Draw, OT_TWO = Away)
+    const regOffer = offers.find(
+      (bo) =>
+        /regular time/i.test(bo.criterion?.label || '') &&
+        Array.isArray(bo.outcomes) &&
+        bo.outcomes.some((o) => o.type === 'OT_CROSS')
+    );
+    const outHome = regOffer?.outcomes?.find((o) => o.type === 'OT_ONE');
+    const outDraw = regOffer?.outcomes?.find((o) => o.type === 'OT_CROSS');
+    const outAway = regOffer?.outcomes?.find((o) => o.type === 'OT_TWO');
+
+    const mlHome = outHome?.odds ? +(outHome.odds / 1000).toFixed(2) : null;
+    const mlDraw = outDraw?.odds ? +(outDraw.odds / 1000).toFixed(2) : null;
+    const mlAway = outAway?.odds ? +(outAway.odds / 1000).toFixed(2) : null;
+    if (!mlHome || !mlDraw || !mlAway) continue;
+
+    // 2. Puck Line (Spread)
+    const spreadOffer = offers.find((bo) => /puck line|handicap/i.test(bo.criterion?.label || ''));
+    const spHome = spreadOffer?.outcomes?.find((o) => o.type === 'OT_ONE');
+    const spAway = spreadOffer?.outcomes?.find((o) => o.type === 'OT_TWO');
+
+    // 3. Total Goals
+    const totalOffer = offers.find((bo) => /total goals/i.test(bo.criterion?.label || ''));
+    const totOver = totalOffer?.outcomes?.find((o) => o.type === 'OT_OVER');
+    const totUnder = totalOffer?.outcomes?.find((o) => o.type === 'OT_UNDER');
+
+    parsed.push({
+      provider: 'Unibet (Kambi)',
+      homeName: ev.englishName ? ev.englishName.split(' - ')[0] : ev.homeName,
+      awayName: ev.englishName ? ev.englishName.split(' - ')[1] : ev.awayName,
+      homeShort: ev.homeName,
+      awayShort: ev.awayName,
+      start: ev.start,
+      mlHome,
+      mlDraw,
+      mlAway,
+      spreadHomeLine: spHome?.line !== undefined ? +(spHome.line / 1000).toFixed(1) : null,
+      spreadHomeOdds: spHome?.odds ? +(spHome.odds / 1000).toFixed(2) : null,
+      spreadAwayOdds: spAway?.odds ? +(spAway.odds / 1000).toFixed(2) : null,
+      totalLine: totOver?.line !== undefined ? +(totOver.line / 1000).toFixed(1) : null,
+      overOdds: totOver?.odds ? +(totOver.odds / 1000).toFixed(2) : null,
+      underOdds: totUnder?.odds ? +(totUnder.odds / 1000).toFixed(2) : null,
+    });
+  }
+  return parsed;
+}
+
+function applyKambiNhlOddsToMatch(match, kambiItem, hasManualOverride = false) {
+  if (!kambiItem || hasManualOverride) return;
+
+  const prevCloseHomeProb = match.international.trueProb?.home ?? 0.4;
+  const prevOpenHomeProb = match.international.openTrueProb?.home ?? prevCloseHomeProb;
+  const realHomeProbMove = Math.min(0.06, Math.max(-0.06, prevCloseHomeProb - prevOpenHomeProb));
+
+  match.oddsSource = 'Unibet (Kambi)';
+  match.hasLiveBookmakerOdds = true;
+  match.international.provider = 'Unibet (Kambi)';
+  match.tsl.provider = 'Unibet (Kambi)';
+
+  // Apply REAL 3-way Regular Time odds directly (Home / Draw / Away)
+  match.tsl.moneyline.home = kambiItem.mlHome;
+  match.tsl.moneyline.draw = kambiItem.mlDraw;
+  match.tsl.moneyline.away = kambiItem.mlAway;
+  match.international.moneyline.homeClose = kambiItem.mlHome;
+  match.international.moneyline.drawClose = kambiItem.mlDraw;
+  match.international.moneyline.awayClose = kambiItem.mlAway;
+
+  // Keep opening 3-way odds anchored cleanly to real 3-way odds + observed market shift
+  const devig = devigOdds([kambiItem.mlAway, kambiItem.mlDraw, kambiItem.mlHome]);
+  if (devig) {
+    match.international.trueProb = {
+      away: +devig[0].toFixed(4),
+      draw: +devig[1].toFixed(4),
+      home: +devig[2].toFixed(4),
+    };
+    const openHomeProb = Math.min(0.78, Math.max(0.08, devig[2] - realHomeProbMove));
+    const openAwayProb = Math.min(0.78, Math.max(0.08, 1 - devig[1] - openHomeProb));
+    match.international.openTrueProb = {
+      away: +openAwayProb.toFixed(4),
+      home: +openHomeProb.toFixed(4),
+      draw: +devig[1].toFixed(4),
+    };
+    const overround = 1 / kambiItem.mlAway + 1 / kambiItem.mlDraw + 1 / kambiItem.mlHome;
+    const margin = overround > 1 ? 1 / overround : 0.94;
+    match.tsl.moneyline.homeOpen = fairMarketFallbackOdds(openHomeProb, margin);
+    match.tsl.moneyline.awayOpen = fairMarketFallbackOdds(openAwayProb, margin);
+    match.tsl.moneyline.drawOpen = kambiItem.mlDraw;
+    match.international.moneyline.homeOpen = match.tsl.moneyline.homeOpen;
+    match.international.moneyline.awayOpen = match.tsl.moneyline.awayOpen;
+    match.international.moneyline.drawOpen = kambiItem.mlDraw;
+  }
+
+  if (kambiItem.spreadHomeLine !== null && kambiItem.spreadHomeOdds && kambiItem.spreadAwayOdds) {
+    match.tsl.spread.homeLine = kambiItem.spreadHomeLine;
+    match.tsl.spread.awayLine = +(-kambiItem.spreadHomeLine).toFixed(1);
+    match.tsl.spread.homeOpenLine = kambiItem.spreadHomeLine;
+    match.tsl.spread.home = kambiItem.spreadHomeOdds;
+    match.tsl.spread.away = kambiItem.spreadAwayOdds;
+    match.international.spread.homeClose = kambiItem.spreadHomeLine;
+    match.international.spread.homeOpen = kambiItem.spreadHomeLine;
+    match.international.spread.awayClose = +(-kambiItem.spreadHomeLine).toFixed(1);
+    match.international.spread.homeOdds = kambiItem.spreadHomeOdds;
+    match.international.spread.awayOdds = kambiItem.spreadAwayOdds;
+  }
+
+  if (kambiItem.totalLine !== null && kambiItem.overOdds && kambiItem.underOdds) {
+    match.tsl.total.line = kambiItem.totalLine;
+    match.tsl.total.openLine = kambiItem.totalLine;
+    match.tsl.total.over = kambiItem.overOdds;
+    match.tsl.total.under = kambiItem.underOdds;
+    match.international.total.close = kambiItem.totalLine;
+    match.international.total.open = kambiItem.totalLine;
+    match.international.total.overOdds = kambiItem.overOdds;
+    match.international.total.underOdds = kambiItem.underOdds;
+  }
+
+  if (match.oddsHistory.length > 0) {
+    match.oddsHistory[0] = {
+      time: '開盤',
+      tslMlAway: match.tsl.moneyline.awayOpen,
+      tslMlHome: match.tsl.moneyline.homeOpen,
+      tslMlDraw: match.tsl.moneyline.drawOpen,
+      spreadHome: match.tsl.spread.homeOpenLine,
+      totalLine: match.tsl.total.openLine,
+    };
+    const latest = match.oddsHistory[match.oddsHistory.length - 1];
+    latest.tslMlAway = match.tsl.moneyline.away;
+    latest.tslMlHome = match.tsl.moneyline.home;
+    latest.tslMlDraw = match.tsl.moneyline.draw;
+    latest.spreadHome = match.tsl.spread.homeLine;
+    latest.totalLine = match.tsl.total.line;
+  }
+}
+
+// Fetch live Tennis match odds from Unibet (Kambi) to enrich ATP/WTA matches
+async function fetchKambiTennisOdds() {
+  const url =
+    'https://eu-offering-api.kambicdn.com/offering/v2018/ub/listView/tennis/all/all/all/matches.json?lang=en_US&market=ZZ&useCombined=true';
+  const data = await fetchJson(url, 7000, 1);
+  if (!data || !Array.isArray(data.events)) return [];
+
+  const parsed = [];
+  for (const item of data.events) {
+    const ev = item?.event;
+    if (!ev || !ev.englishName) continue;
+    const offers = Array.isArray(item.betOffers) ? item.betOffers : [];
+    const mlOffer = offers.find(
+      (bo) => /match odds/i.test(bo.criterion?.label || '') && (bo.outcomes?.length || 0) === 2
+    ) || offers.find((bo) => (bo.outcomes?.length || 0) === 2 && bo.outcomes.every((o) => o.odds));
+    if (!mlOffer) continue;
+    const [o1, o2] = mlOffer.outcomes;
+    if (!o1?.odds || !o2?.odds) continue;
+    parsed.push({
+      provider: 'Unibet (Kambi)',
+      englishName: ev.englishName,
+      outcomes: [
+        { label: o1.participant || o1.label, odds: +(o1.odds / 1000).toFixed(2) },
+        { label: o2.participant || o2.label, odds: +(o2.odds / 1000).toFixed(2) },
+      ],
+    });
+  }
+  return parsed;
+}
+
+function applyKambiTennisOddsToMatch(match, kambiItem, hasManualOverride = false) {
+  if (!kambiItem || hasManualOverride) return;
+  const homeLast = normEntity(match.home.nameEn).split(' ').pop();
+  const awayLast = normEntity(match.away.nameEn).split(' ').pop();
+  if (!homeLast || !awayLast || homeLast === awayLast) return;
+
+  const homeOut = kambiItem.outcomes.find((o) => normEntity(o.label).includes(homeLast));
+  const awayOut = kambiItem.outcomes.find((o) => normEntity(o.label).includes(awayLast));
+  if (!homeOut || !awayOut || homeOut === awayOut) return;
+
+  match.oddsSource = 'Unibet (Kambi)';
+  match.hasLiveBookmakerOdds = true;
+  match.international.provider = 'Unibet (Kambi)';
+  match.tsl.provider = 'Unibet (Kambi)';
+
+  match.tsl.moneyline.home = homeOut.odds;
+  match.tsl.moneyline.away = awayOut.odds;
+  match.tsl.moneyline.homeOpen = homeOut.odds;
+  match.tsl.moneyline.awayOpen = awayOut.odds;
+  match.international.moneyline.homeClose = homeOut.odds;
+  match.international.moneyline.awayClose = awayOut.odds;
+  match.international.moneyline.homeOpen = homeOut.odds;
+  match.international.moneyline.awayOpen = awayOut.odds;
+
+  const devig = devigOdds([awayOut.odds, homeOut.odds]);
+  if (devig) {
+    match.international.trueProb = {
+      away: +devig[0].toFixed(4),
+      home: +devig[1].toFixed(4),
+      draw: 0,
+    };
+    match.international.openTrueProb = { ...match.international.trueProb };
+    // Align game handicap direction with real favorite
+    const favDiff = Math.abs(devig[1] - devig[0]);
+    const gamesLine = favDiff > 0.35 ? 5.5 : favDiff > 0.2 ? 4.5 : favDiff > 0.1 ? 3.5 : 2.5;
+    const homeSpread = devig[1] >= devig[0] ? -gamesLine : gamesLine;
+    match.tsl.spread.homeLine = homeSpread;
+    match.tsl.spread.awayLine = +(-homeSpread).toFixed(1);
+    match.tsl.spread.homeOpenLine = homeSpread;
+    match.international.spread.homeClose = homeSpread;
+    match.international.spread.homeOpen = homeSpread;
+    match.international.spread.awayClose = +(-homeSpread).toFixed(1);
+  }
+
+  if (match.oddsHistory.length > 0) {
+    match.oddsHistory[0].tslMlAway = awayOut.odds;
+    match.oddsHistory[0].tslMlHome = homeOut.odds;
+    const latest = match.oddsHistory[match.oddsHistory.length - 1];
+    latest.tslMlAway = awayOut.odds;
+    latest.tslMlHome = homeOut.odds;
+  }
+}
+
 function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
   const sportCfg = ALLOWED_SPORTS[sportId];
   const oddsArr = Array.isArray(comp?.odds) ? comp.odds.filter(Boolean) : [];
@@ -347,7 +598,14 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
       [trueAwayProb, trueDrawProb, trueHomeProb] = devig;
     } else {
       const twoWay = devigOdds([mlAwayClose, mlHomeClose]);
-      trueDrawProb = sportId === 'soccer' ? 0.27 : 0.22;
+      const gap = twoWay
+        ? Math.abs(twoWay[1] - twoWay[0])
+        : Math.abs(homeRec.overall - awayRec.overall);
+      // Dynamic match-specific draw probability (closer matchups go to draw/OT more often; lopsided games less often)
+      const baseDraw = sportId === 'soccer' ? 0.285 : 0.242;
+      const drawSlope = sportId === 'soccer' ? 0.22 : 0.2;
+      const microVar = (((h % 7) - 3) * 0.004);
+      trueDrawProb = +Math.min(0.31, Math.max(0.165, baseDraw - gap * drawSlope + microVar)).toFixed(4);
       const nonDraw = 1 - trueDrawProb;
       if (twoWay) {
         trueAwayProb = +(nonDraw * twoWay[0]).toFixed(4);
@@ -438,16 +696,20 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
   }
 
   // Direct international bookmaker odds (NO simulated TSL payout ratio deduction or lag shift)
-  const directMlAway = mlAwayClose || fairMarketFallbackOdds(trueAwayProb, 0.95);
-  const directMlHome = mlHomeClose || fairMarketFallbackOdds(trueHomeProb, 0.95);
+  // If a 3-way sport (e.g. NHL before Unibet enrichment) only has 2-way DraftKings odds without draw,
+  // compute consistent 3-way odds from the 3-way probabilities so overround stays ~106% instead of ~129%.
+  const hasRealThreeWayMl = !sportCfg.threeWayMoneyline || Boolean(mlDrawClose);
+  const directMlAway = hasRealThreeWayMl && mlAwayClose ? mlAwayClose : fairMarketFallbackOdds(trueAwayProb, 0.945);
+  const directMlHome = hasRealThreeWayMl && mlHomeClose ? mlHomeClose : fairMarketFallbackOdds(trueHomeProb, 0.945);
   const directMlDraw = sportCfg.threeWayMoneyline
-    ? (mlDrawClose || fairMarketFallbackOdds(trueDrawProb, 0.94))
+    ? (mlDrawClose || fairMarketFallbackOdds(trueDrawProb, 0.945))
     : null;
 
-  const directMlAwayOpen = mlAwayOpen || fairMarketFallbackOdds(openAwayProb, 0.95);
-  const directMlHomeOpen = mlHomeOpen || fairMarketFallbackOdds(openHomeProb, 0.95);
+  const hasRealThreeWayOpen = !sportCfg.threeWayMoneyline || Boolean(mlDrawOpen);
+  const directMlAwayOpen = hasRealThreeWayOpen && mlAwayOpen ? mlAwayOpen : fairMarketFallbackOdds(openAwayProb, 0.945);
+  const directMlHomeOpen = hasRealThreeWayOpen && mlHomeOpen ? mlHomeOpen : fairMarketFallbackOdds(openHomeProb, 0.945);
   const directMlDrawOpen = sportCfg.threeWayMoneyline
-    ? (mlDrawOpen || fairMarketFallbackOdds(trueDrawProb, 0.94))
+    ? (mlDrawOpen || fairMarketFallbackOdds(trueDrawProb, 0.945))
     : null;
 
   return {
@@ -926,19 +1188,27 @@ export async function fetchAllTodayMatches(existingMatches = [], tslOverrides = 
     }
   }
 
-  // Enrich soccer matches with direct Bet365 odds from ESPN Core Odds API when available
+  // Enrich matches in parallel with multi-bookmaker live odds:
+  // 1) Soccer -> Bet365 (ESPN Core API)
+  // 2) NHL -> Unibet / Kambi (Real 3-Way Regular Time Away/Draw/Home + Puck Line + Total Goals!)
+  // 3) Tennis -> Unibet / Kambi (Real live ATP/WTA match odds!)
+  // 4) Pre-match injuries & ESPN Matchup Predictor
   const soccerForBet365 = allMatches.filter((m) => m.sportId === 'soccer' && !tslOverrides[m.id]);
+  const nhlMatches = allMatches.filter((m) => m.sportId === 'ice_hockey' && !tslOverrides[m.id]);
+  const tennisMatches = allMatches.filter((m) => m.sportId === 'tennis' && !tslOverrides[m.id]);
   const toEnrich = allMatches
     .filter((m) => ['basketball', 'ice_hockey', 'soccer'].includes(m.sportId) && !m.playerIntel.summaryFetched)
     .slice(0, 14);
 
-  await Promise.all([
+  const [, kambiNhlList, kambiTennisList] = await Promise.all([
     runBatched(soccerForBet365, 5, async (m) => {
       const b365 = await fetchBet365CoreOdds(m.espnSportPath, m.espnLeaguePath, m.espnId);
       if (b365) {
         applyBet365OddsToMatch(m, b365, Boolean(tslOverrides[m.id]));
       }
     }),
+    nhlMatches.length > 0 ? fetchKambiNhlOdds() : Promise.resolve([]),
+    tennisMatches.length > 0 ? fetchKambiTennisOdds() : Promise.resolve([]),
     runBatched(toEnrich, 4, async (m) => {
       const details = await fetchEspnSummaryDetails(m.espnSportPath, m.espnLeaguePath, m.espnId);
       if (details) {
@@ -950,6 +1220,32 @@ export async function fetchAllTodayMatches(existingMatches = [], tslOverrides = 
       }
     }),
   ]);
+
+  // Match & apply real Unibet (Kambi) 3-way NHL Regular Time odds
+  for (const m of nhlMatches) {
+    const kHit = (kambiNhlList || []).find(
+      (k) =>
+        (teamNicknameMatch(m.home.nameEn, k.homeName) || teamNicknameMatch(m.home.nameEn, k.homeShort)) &&
+        (teamNicknameMatch(m.away.nameEn, k.awayName) || teamNicknameMatch(m.away.nameEn, k.awayShort))
+    );
+    if (kHit) {
+      applyKambiNhlOddsToMatch(m, kHit, Boolean(tslOverrides[m.id]));
+    }
+  }
+
+  // Match & apply real Unibet (Kambi) Tennis odds
+  for (const m of tennisMatches) {
+    const homeLast = normEntity(m.home.nameEn).split(' ').pop();
+    const awayLast = normEntity(m.away.nameEn).split(' ').pop();
+    if (!homeLast || !awayLast || homeLast.length < 3 || awayLast.length < 3) continue;
+    const kHit = (kambiTennisList || []).find((k) => {
+      const nm = normEntity(k.englishName);
+      return nm.includes(homeLast) && nm.includes(awayLast);
+    });
+    if (kHit) {
+      applyKambiTennisOddsToMatch(m, kHit, Boolean(tslOverrides[m.id]));
+    }
+  }
 
   allMatches.sort((a, b) => {
     if (a.status === 'in' && b.status !== 'in') return -1;
@@ -1025,6 +1321,18 @@ export async function fetchYesterdayCompletedMatches() {
       const awayRec = parseRecordWinPct(away.records, feed.sportId);
       const oddsBundle = extractEspnOdds(comp, feed.sportId, homeRec, awayRec, idKey);
 
+      // For 3-way NHL Regular Time (60 min), games decided in OT/SO ended in a regulation draw!
+      const isNhlOtOrSo =
+        feed.sportId === 'ice_hockey' &&
+        (/OT|SO/i.test(ev.status?.type?.shortDetail || '') || (home.linescores?.length || 0) > 3);
+      const actualOutcome = isNhlOtOrSo
+        ? 'draw'
+        : homeScore > awayScore
+          ? 'home'
+          : awayScore > homeScore
+            ? 'away'
+            : 'draw';
+
       completed.push({
         id: idKey,
         espnId: String(ev.id),
@@ -1050,7 +1358,7 @@ export async function fetchYesterdayCompletedMatches() {
           winPct: +homeRec.overall.toFixed(3),
           splitWinPct: +homeRec.home.toFixed(3),
         },
-        actualOutcome: homeScore > awayScore ? 'home' : awayScore > homeScore ? 'away' : 'draw',
+        actualOutcome,
         totalScore: homeScore + awayScore,
         tsl: oddsBundle.tsl,
         international: oddsBundle.international,

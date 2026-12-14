@@ -48,8 +48,8 @@ export const ALLOWED_SPORTS = {
     nameEn: 'NHL Ice Hockey',
     codePrefix: 4400,
     leagues: ['NHL'],
-    tslBetTypes: ['不讓分(含延長)', '讓分(1.5)', '大小'],
-    threeWayMoneyline: false,
+    tslBetTypes: ['不讓分(法定時間)', '讓分(1.5)', '大小'],
+    threeWayMoneyline: true,
     payoutRatio: 0.825,
   },
 };

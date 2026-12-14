@@ -377,7 +377,7 @@ function renderMatchList() {
                 m.tsl.isManualOverride
                   ? '<span class="badge badge-manual">已手動校準</span>'
                   : m.hasLiveBookmakerOdds
-                    ? `<span class="badge ${/bet\s*365/i.test(m.oddsSource) ? 'badge-single' : 'badge-tier-B'}">${esc(m.oddsSource)}</span>`
+                    ? `<span class="badge ${/bet\s*365|unibet/i.test(m.oddsSource) ? 'badge-single' : 'badge-tier-B'}">${esc(m.oddsSource)}</span>`
                     : '<span class="badge badge-parlay">待開盤基準</span>'
               }
               ${m.tslMeta.isSingle ? '<span class="badge badge-single">單場</span>' : '<span class="badge badge-parlay">須串關(≥2)</span>'}
@@ -1363,8 +1363,8 @@ function renderOddsTab() {
   const { syncStatus, scheduler, oddsAlerts } = appState.data;
   document.getElementById('source-health-panel').innerHTML = `
     <div><strong>國際莊家賠率直連：</strong>${esc(syncStatus.tslDirectMessage)}</div>
-    <div><strong>即時賽事、傷兵與盤口通道：</strong>ESPN Public & Core Odds API（${syncStatus.espnFeedsActive} 個聯賽即時同步，優先採用 Bet365 並整合 DraftKings 即時開盤/現盤、傷兵名單與 Matchup Predictor）</div>
-    <div><strong>定期排程機制：</strong>每 ${scheduler.oddsRefreshIntervalMinutes} 分鐘自動更新賠率變化與預測；每日 00:00 (台北時間) 自動結算昨日賽果並依各球種獨立滾動調參</div>
+    <div><strong>多莊家即時盤口通道：</strong>足球優先直連 <strong>Bet365</strong>、NHL 美國冰球（法定時間三向含和局）與網球直連 <strong>Unibet (Kambi)</strong>、NBA／其他盤口直連 <strong>DraftKings</strong>，同步整合 ESPN 傷兵名單與 Matchup Predictor</div>
+    <div><strong>定期排程機制：</strong>每 ${scheduler.oddsRefreshIntervalMinutes} 分鐘自動更新賠率變化與預測；每日 00:00 (台北時間) 自動結算昨日賽果並依各球種獨立滾動調參（每日僅套用一次）</div>
     <div><strong>嚴格排除之非分析球種：</strong>${(syncStatus.excludedSportsExamples || []).map(esc).join('、')} (不納入賽事表與模型運算)</div>
   `;
 
@@ -1395,7 +1395,7 @@ function renderOddsTab() {
       const sourceBadge = m.tsl.isManualOverride
         ? '<span class="badge badge-manual">手動校準</span>'
         : m.hasLiveBookmakerOdds
-          ? `<span class="badge ${/bet\s*365/i.test(m.oddsSource) ? 'badge-single' : 'badge-tier-B'}">${esc(m.oddsSource)}</span>`
+          ? `<span class="badge ${/bet\s*365|unibet/i.test(m.oddsSource) ? 'badge-single' : 'badge-tier-B'}">${esc(m.oddsSource)}</span>`
           : '<span class="badge badge-parlay">待開盤</span>';
       return `
         <tr>
