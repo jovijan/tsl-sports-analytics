@@ -69,17 +69,21 @@ export function predictMatch(match, model) {
   const tslHomeNow = match.tsl.moneyline.home;
   const tslAwayOpen = match.tsl.moneyline.awayOpen || match.tsl.moneyline.away;
   const tslAwayNow = match.tsl.moneyline.away;
-  const homeOddsDrop = (tslHomeOpen - tslHomeNow) / Math.max(1.01, tslHomeOpen); // positive = money coming on home
-  const awayOddsDrop = (tslAwayOpen - tslAwayNow) / Math.max(1.01, tslAwayOpen);
+  // Measure odds shift in implied probability space (prevents longshot odds like 5.0->4.0 from inflating shifts by 7x)
+  const homeProbShift = (1 / Math.max(1.02, tslHomeNow)) - (1 / Math.max(1.02, tslHomeOpen));
+  const awayProbShift = (1 / Math.max(1.02, tslAwayNow)) - (1 / Math.max(1.02, tslAwayOpen));
   const spreadShift = (match.tsl.spread.homeOpenLine ?? match.tsl.spread.homeLine) - match.tsl.spread.homeLine; // positive = home line hardened
 
-  const lineSignal =
-    (hasOddsDelta ? (homeOddsDrop - awayOddsDrop) * 0.85 : 0) +
-    (hasSpreadShift ? clamp(spreadShift * 0.025, -0.09, 0.09) : 0) +
-    (hasLateSteam ? (((seed >> 5) % 9) - 4) * 0.007 : 0);
+  const lineSignal = clamp(
+    (hasOddsDelta ? ((homeProbShift - awayProbShift) / 2) * 0.9 : 0) +
+      (hasSpreadShift ? clamp(spreadShift * 0.018, -0.05, 0.05) : 0) +
+      (hasLateSteam ? (((seed >> 5) % 9) - 4) * 0.005 : 0),
+    -0.08,
+    0.08
+  );
 
-  const lineHomeProb = clamp(intlHome + lineSignal, 0.12, threeWay ? 0.78 : 0.88);
-  const lineAwayProb = clamp(1 - intlDraw - lineHomeProb, 0.1, 0.88);
+  const lineHomeProb = clamp(intlHome + lineSignal, 0.08, threeWay ? 0.8 : 0.9);
+  const lineAwayProb = clamp(1 - intlDraw - lineHomeProb, 0.08, 0.9);
 
   const homeDeltaTxt = +(tslHomeNow - tslHomeOpen).toFixed(2);
   const awayDeltaTxt = +(tslAwayNow - tslAwayOpen).toFixed(2);
@@ -108,18 +112,19 @@ export function predictMatch(match, model) {
   const intlMoveHome = intlHome - openHome;
   // Estimate public betting % (public tends to back big favorites and marquee teams)
   const publicHomePct = clamp(Math.round(50 + (intlHome - intlAway) * 42 + (((seed >> 2) % 13) - 6)), 18, 84);
-  const sharpHomePct = clamp(Math.round(publicHomePct + intlMoveHome * 260 + lineSignal * 120), 15, 88);
+  const sharpHomePct = clamp(Math.round(publicHomePct + intlMoveHome * 220 + lineSignal * 100), 15, 88);
   const isRlmHome = publicHomePct < 46 && intlMoveHome > 0.012;
   const isRlmAway = publicHomePct > 56 && intlMoveHome < -0.012;
 
   let flowEdge = 0;
-  if (hasSharp) flowEdge += ((sharpHomePct - 50) / 100) * 0.24;
-  if (hasRlm) flowEdge += isRlmHome ? 0.055 : isRlmAway ? -0.055 : 0;
-  if (hasPublicFade && publicHomePct >= 72) flowEdge -= 0.025;
-  if (hasPublicFade && publicHomePct <= 28) flowEdge += 0.025;
+  if (hasSharp) flowEdge += ((sharpHomePct - 50) / 100) * 0.14;
+  if (hasRlm) flowEdge += isRlmHome ? 0.035 : isRlmAway ? -0.035 : 0;
+  if (hasPublicFade && publicHomePct >= 72) flowEdge -= 0.02;
+  if (hasPublicFade && publicHomePct <= 28) flowEdge += 0.02;
+  flowEdge = clamp(flowEdge, -0.075, 0.075);
 
-  const flowHomeProb = clamp(intlHome + flowEdge, 0.12, threeWay ? 0.78 : 0.88);
-  const flowAwayProb = clamp(1 - intlDraw - flowHomeProb, 0.1, 0.88);
+  const flowHomeProb = clamp(intlHome + flowEdge, 0.08, threeWay ? 0.8 : 0.9);
+  const flowAwayProb = clamp(1 - intlDraw - flowHomeProb, 0.08, 0.9);
 
   const flowNote = isRlmHome
     ? `偵測到主隊反向盤口(RLM)：大眾僅 ${publicHomePct}% 但銳利資金 ${sharpHomePct}%`
@@ -134,9 +139,9 @@ export function predictMatch(match, model) {
   const hasVigFree = extSubs.some((s) => s.id === 'vig_free_consensus');
 
   const extHomeProb = clamp(
-    intlHome + (hasIntlMove ? intlMoveHome * 0.9 : 0) + (hasVigFree ? 0 : (((seed % 5) - 2) * 0.005)),
-    0.1,
-    threeWay ? 0.8 : 0.9
+    intlHome + (hasIntlMove ? clamp(intlMoveHome * 0.75, -0.06, 0.06) : 0) + (hasVigFree ? 0 : (((seed % 5) - 2) * 0.005)),
+    0.08,
+    threeWay ? 0.82 : 0.9
   );
   const extAwayProb = clamp(1 - intlDraw - extHomeProb, 0.08, 0.9);
 

@@ -177,6 +177,8 @@ async function fetchBet365CoreOdds(sportPath, leaguePath, eventId) {
   const totalLine = totalLineRaw !== undefined && totalLineRaw !== '' ? parseFloat(totalLineRaw) : null;
   const overOdds = fractionalToDecimal(b365.bettingOdds?.teamOdds?.preMatchGoalLineOver?.value);
   const underOdds = fractionalToDecimal(b365.bettingOdds?.teamOdds?.preMatchGoalLineUnder?.value);
+  const dcHomeOrDraw = fractionalToDecimal(b365.bettingOdds?.teamOdds?.preMatchDoubleChanceHomeOrDraw?.value);
+  const dcDrawOrAway = fractionalToDecimal(b365.bettingOdds?.teamOdds?.preMatchDoubleChanceDrawOrAway?.value);
 
   if (!mlAway || !mlHome) return null;
   return {
@@ -187,17 +189,24 @@ async function fetchBet365CoreOdds(sportPath, leaguePath, eventId) {
     totalLine: Number.isFinite(totalLine) ? totalLine : null,
     overOdds,
     underOdds,
+    dcHomeOrDraw,
+    dcDrawOrAway,
   };
 }
 
 function applyBet365OddsToMatch(match, b365, hasManualOverride = false) {
   if (!b365 || hasManualOverride) return;
 
+  // Preserve real open-to-close probability delta from original feed before switching close to Bet365
+  const prevCloseHomeProb = match.international.trueProb?.home ?? 0.5;
+  const prevOpenHomeProb = match.international.openTrueProb?.home ?? prevCloseHomeProb;
+  const realHomeProbMove = prevCloseHomeProb - prevOpenHomeProb;
+
   match.oddsSource = 'Bet365';
   match.hasLiveBookmakerOdds = true;
   match.international.provider = 'Bet365';
 
-  // Use Bet365 real decimal odds directly on the displayed market
+  // Use Bet365 real decimal odds directly on the displayed moneyline
   match.tsl.moneyline.away = b365.mlAway;
   match.tsl.moneyline.home = b365.mlHome;
   match.international.moneyline.awayClose = b365.mlAway;
@@ -207,8 +216,28 @@ function applyBet365OddsToMatch(match, b365, hasManualOverride = false) {
     match.international.moneyline.drawClose = b365.mlDraw;
   }
 
+  // For soccer ±0.5 lines, Bet365 Full Time Result (-0.5) & Double Chance (+0.5) are exact same-bookmaker markets
+  if (match.sportId === 'soccer') {
+    if (match.tsl.spread.homeLine === -0.5 && b365.dcDrawOrAway) {
+      match.tsl.spread.home = b365.mlHome;
+      match.tsl.spread.away = b365.dcDrawOrAway;
+      match.international.spread.homeOdds = b365.mlHome;
+      match.international.spread.awayOdds = b365.dcDrawOrAway;
+    } else if (match.tsl.spread.homeLine === 0.5 && b365.dcHomeOrDraw) {
+      match.tsl.spread.away = b365.mlAway;
+      match.tsl.spread.home = b365.dcHomeOrDraw;
+      match.international.spread.awayOdds = b365.mlAway;
+      match.international.spread.homeOdds = b365.dcHomeOrDraw;
+    }
+  }
+
   if (b365.totalLine !== null) {
     const cleanLine = +b365.totalLine.toFixed(2);
+    // Sync openLine if Bet365's main goal line differs from DraftKings' default 2.5 (avoids fake cross-bookie move)
+    if (match.tsl.total.openLine === match.tsl.total.line) {
+      match.tsl.total.openLine = cleanLine;
+      match.international.total.open = cleanLine;
+    }
     match.tsl.total.line = cleanLine;
     match.international.total.close = cleanLine;
   }
@@ -229,6 +258,13 @@ function applyBet365OddsToMatch(match, b365, hasManualOverride = false) {
         away: +devig[0].toFixed(4),
         draw: +devig[1].toFixed(4),
         home: +devig[2].toFixed(4),
+      };
+      const anchoredOpenHome = Math.min(0.85, Math.max(0.06, devig[2] - realHomeProbMove));
+      const anchoredOpenAway = Math.min(0.85, Math.max(0.06, 1 - devig[1] - anchoredOpenHome));
+      match.international.openTrueProb = {
+        away: +anchoredOpenAway.toFixed(4),
+        home: +anchoredOpenHome.toFixed(4),
+        draw: +devig[1].toFixed(4),
       };
     }
   } else {
@@ -380,6 +416,27 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
     totalOpen = totalClose;
   }
 
+  let spreadHomeOddsFinal = spreadHomeOddsClose;
+  let spreadAwayOddsFinal = spreadAwayOddsClose;
+  const hasRealSpreadOdds = Boolean(
+    americanToDecimal(rawOdds?.pointSpread?.home?.close?.odds ?? rawOdds?.homeTeamOdds?.spreadOdds) &&
+      americanToDecimal(rawOdds?.pointSpread?.away?.close?.odds ?? rawOdds?.awayTeamOdds?.spreadOdds)
+  );
+  if (!hasRealSpreadOdds && (sportId === 'ice_hockey' || sportId === 'baseball')) {
+    // Realistic ±1.5 puck/run line odds when bookmakers haven't posted yet
+    const favIsHome = spreadHomeClose < 0;
+    const favProb = favIsHome ? trueHomeProb : trueAwayProb;
+    const favCoverProb = Math.min(0.6, Math.max(0.26, favProb * 0.64));
+    const dogCoverProb = 1 - favCoverProb;
+    if (favIsHome) {
+      spreadHomeOddsFinal = fairMarketFallbackOdds(favCoverProb, 0.955);
+      spreadAwayOddsFinal = fairMarketFallbackOdds(dogCoverProb, 0.955);
+    } else {
+      spreadAwayOddsFinal = fairMarketFallbackOdds(favCoverProb, 0.955);
+      spreadHomeOddsFinal = fairMarketFallbackOdds(dogCoverProb, 0.955);
+    }
+  }
+
   // Direct international bookmaker odds (NO simulated TSL payout ratio deduction or lag shift)
   const directMlAway = mlAwayClose || fairMarketFallbackOdds(trueAwayProb, 0.95);
   const directMlHome = mlHomeClose || fairMarketFallbackOdds(trueHomeProb, 0.95);
@@ -410,8 +467,8 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
         homeOpen: +spreadHomeOpen.toFixed(1),
         homeClose: +spreadHomeClose.toFixed(1),
         awayClose: +(-spreadHomeClose).toFixed(1),
-        awayOdds: spreadAwayOddsClose,
-        homeOdds: spreadHomeOddsClose,
+        awayOdds: spreadAwayOddsFinal,
+        homeOdds: spreadHomeOddsFinal,
       },
       total: {
         open: +totalOpen.toFixed(1),
@@ -446,8 +503,8 @@ function extractEspnOdds(comp, sportId, homeRec, awayRec, seedKey) {
         awayLine: +(-spreadHomeClose).toFixed(1),
         homeLine: +spreadHomeClose.toFixed(1),
         homeOpenLine: +spreadHomeOpen.toFixed(1),
-        away: spreadAwayOddsClose,
-        home: spreadHomeOddsClose,
+        away: spreadAwayOddsFinal,
+        home: spreadHomeOddsFinal,
       },
       total: {
         line: +totalClose.toFixed(1),
