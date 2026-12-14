@@ -892,7 +892,11 @@ function renderYesterdayTab() {
   const s = y.summary;
   const { allowedSports, model, factorMeta } = appState.data;
 
-  document.getElementById('yesterday-meta').textContent = `結算基準日：${y.date} · 最近結算時間：${y.settledAt || '--'} (台北時間)`;
+  const srcLabel =
+    (s.actualPrematchCount || 0) > 0
+      ? `實際賽前預測 ${s.actualPrematchCount} 場${s.baselineEvalCount ? ` / 基準回溯 ${s.baselineEvalCount} 場` : ''}`
+      : '首日基準回溯結算（今日賽前預測已封存，明日起全面採實際預測結算）';
+  document.getElementById('yesterday-meta').textContent = `結算基準日：${y.date} · 最近結算時間：${y.settledAt || '--'} (台北時間) · ${srcLabel}`;
 
   document.getElementById('yesterday-kpis').innerHTML = `
     <div class="kpi-item">
@@ -1026,8 +1030,26 @@ function renderModelTab() {
   }
   const draftWeights = appState.draftWeightsBySport[activeSportId];
 
+  const settledDates = model.settledResultDates || [];
+  const yDate = appState.data.yesterday?.date || appState.data.yesterdayDate;
+  const alreadySettledYesterday = Boolean(yDate && settledDates.includes(yDate));
+  const archivedCount = appState.data.archivedPredictionsCount || 0;
+
   document.getElementById('model-epoch-meta').textContent =
-    `整體排程版本：Epoch #${model.epoch} · 上次 00:00 各球種獨立調參：${model.lastDailyRunAt || '--'} (Asia/Taipei)`;
+    `整體調參次數：Epoch #${model.epoch}（已實際結算 ${settledDates.length} 天） · 已封存今日賽前預測 ${archivedCount} 場供明日結算 · 上次調參：${model.lastDailyRunAt || '尚未執行（目前為預設基準）'}`;
+
+  // Lock daily-cycle buttons if yesterday's date has already been applied (prevents double-counting!)
+  for (const btnId of ['btn-run-daily-cycle', 'btn-run-daily-cycle-2']) {
+    const btn = document.getElementById(btnId);
+    if (!btn) continue;
+    if (alreadySettledYesterday) {
+      btn.disabled = true;
+      btn.textContent = `✓ ${yDate} 賽果已調參（等待明日新賽果）`;
+    } else {
+      btn.disabled = false;
+      btn.textContent = `依 ${yDate || '昨日'} 實際賽果執行調參（每日一次）`;
+    }
+  }
 
   // 5-Sport Independent Weights Matrix Overview
   const matrixEl = document.getElementById('sport-weights-matrix');
@@ -1188,7 +1210,10 @@ function renderModelTab() {
 
   // Audit Log (with per-sport adjustment breakdown)
   const logEl = document.getElementById('audit-log-list');
-  logEl.innerHTML = (model.adjustmentLog || [])
+  const logs = model.adjustmentLog || [];
+  logEl.innerHTML = logs.length === 0
+    ? '<div style="padding:14px;background:var(--bg-canvas);border-radius:6px;font-size:0.84rem;color:var(--ink-secondary)">目前五大球種皆處於<strong>乾淨預設權重基準（Epoch #0）</strong>，尚未套用任何歷史調參。每日 00:00（或手動執行一次）後將僅依據實際賽果逐日記錄於此。</div>'
+    : logs
     .map((entry) => {
       const hasPerSport = entry.sportAdjustments && typeof entry.sportAdjustments === 'object';
       const perSportHtml = hasPerSport
@@ -1234,10 +1259,10 @@ function renderModelTab() {
         <div class="audit-entry">
           <div class="audit-head">
             <div>
-              <strong>${esc(entry.date)}</strong>
+              <strong>${esc(entry.resultDate || entry.date)} 賽果結算</strong>
               <span class="badge badge-tier-B" style="margin-left:6px">${esc(entry.trigger)}</span>
             </div>
-            <span class="mono" style="font-size:0.76rem;color:var(--ink-muted)">${esc(entry.executedAt)} · 前日整體命中率 ${entry.yesterdayAccuracy}%</span>
+            <span class="mono" style="font-size:0.76rem;color:var(--ink-muted)">${esc(entry.executedAt)} · 整體命中率 ${entry.yesterdayAccuracy}%</span>
           </div>
           <div style="font-size:0.84rem">${esc(entry.summary)}</div>
           ${perSportHtml}
@@ -1266,7 +1291,10 @@ function updateWeightSumIndicator() {
 function renderEvolutionChart(history, factorMeta, sportId, sportZh) {
   const container = document.getElementById('evolution-chart');
   if (!history || history.length < 2) {
-    container.innerHTML = '<div style="color:var(--ink-muted);font-size:0.82rem">累積滿兩日紀錄後顯示權重走勢圖。</div>';
+    container.innerHTML = `<div style="padding:18px 14px;background:var(--bg-canvas);border-radius:6px;color:var(--ink-secondary);font-size:0.82rem;line-height:1.6">
+      <strong>目前為「${esc(sportZh)}」預設基準權重（Epoch #0）</strong><br/>
+      系統已自動封存今日賽前實際預測，待首日實際賽果完成結算後，將自動繪製每日真實權重演進曲線（每日僅結算套用一次，避免重複調參失真）。
+    </div>`;
     return;
   }
 
@@ -1305,10 +1333,11 @@ function renderEvolutionChart(history, factorMeta, sportId, sportZh) {
   const xLabels = history
     .map((h, i) => {
       const spAcc = h.bySport?.[sportId]?.accuracy;
-      const accLabel = spAcc !== null && spAcc !== undefined ? `${spAcc}%` : '休賽';
-      const accColor = spAcc !== null && spAcc !== undefined ? '#1b6b50' : '#9ca3af';
+      const dateLabel = h.isBaseline ? '預設基準' : h.date.length >= 10 ? h.date.slice(5) : h.date;
+      const accLabel = h.isBaseline ? '基準' : spAcc !== null && spAcc !== undefined ? `${spAcc}%` : '休賽';
+      const accColor = h.isBaseline ? '#6b7280' : spAcc !== null && spAcc !== undefined ? '#1b6b50' : '#9ca3af';
       return `
-        <text x="${xPos(i)}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#6b7280" font-family="JetBrains Mono">${esc(h.date.slice(5))}</text>
+        <text x="${xPos(i)}" y="${H - 8}" text-anchor="middle" font-size="10" fill="#6b7280" font-family="JetBrains Mono">${esc(dateLabel)}</text>
         <text x="${xPos(i)}" y="${padT - 5}" text-anchor="middle" font-size="9.5" fill="${accColor}" font-weight="700" font-family="JetBrains Mono">${accLabel}</text>
       `;
     })
@@ -1508,7 +1537,7 @@ function bindGlobalEvents() {
     }
   });
 
-  // Run 00:00 daily settlement + per-sport rolling adjustment cycle
+  // Run 00:00 daily settlement + per-sport rolling adjustment cycle (once per settlement date)
   const handleRunDaily = async (e) => {
     const btn = e.currentTarget;
     const orig = btn.textContent;
@@ -1518,16 +1547,40 @@ function bindGlobalEvents() {
       const res = await apiFetch('/api/daily-cycle/run', { method: 'POST' });
       syncDraftWeightsFromModel(res.model, true);
       await loadOverview();
-      showToast(`完成各球種獨立調參 (Epoch #${res.model.epoch})：${res.adjustment?.summary?.slice(0, 52) || '權重已更新'}...`);
+      if (res.skipped) {
+        showToast(res.result?.adjustment?.summary || '昨日賽果已完成調參，不重複計算');
+      } else {
+        showToast(`完成各球種獨立調參 (Epoch #${res.model.epoch})：${res.result?.adjustment?.summary?.slice(0, 56) || '權重已更新'}`);
+      }
     } catch (err) {
-      showToast(`執行失敗：${err.message}`);
-    } finally {
       btn.disabled = false;
       btn.textContent = orig;
+      showToast(`執行失敗：${err.message}`);
     }
   };
   document.getElementById('btn-run-daily-cycle').addEventListener('click', handleRunDaily);
   document.getElementById('btn-run-daily-cycle-2').addEventListener('click', handleRunDaily);
+
+  // Reset ALL 5 sports back to clean default weights (Epoch #0)
+  const btnResetAll = document.getElementById('btn-reset-all-model');
+  if (btnResetAll) {
+    btnResetAll.addEventListener('click', async () => {
+      if (!window.confirm('確定將五大球種全數恢復預設權重並重置調參紀錄（恢復後將僅依每日實際賽果各別調整一次）？')) {
+        return;
+      }
+      btnResetAll.disabled = true;
+      try {
+        const res = await apiFetch('/api/model/reset', { method: 'POST' });
+        syncDraftWeightsFromModel(res.model, true);
+        await loadOverview();
+        showToast('已將五大球種恢復預設權重基準（Epoch #0）');
+      } catch (err) {
+        showToast(`恢復預設失敗：${err.message}`);
+      } finally {
+        btnResetAll.disabled = false;
+      }
+    });
+  }
 
   // Manual per-sport weights save / reset
   document.getElementById('btn-reset-weights').addEventListener('click', () => {

@@ -12,6 +12,7 @@ import {
 import { calculateTslParlay } from './predictionEngine.js';
 import {
   recomputeAllPredictions,
+  resetAllModelWeightsToDefault,
   runDailyMidnightCycle,
   settleYesterdayResults,
   syncLiveDataAndPredictions,
@@ -73,6 +74,7 @@ app.get('/api/overview', (req, res) => {
     scheduler: getNextMidnightTaipeiInfo(),
     syncStatus: state.syncStatus,
     isSyncing,
+    archivedPredictionsCount: Object.keys(state.predictionArchive || {}).length,
     matches: state.matches || [],
     aiParlays: state.aiParlays || [],
     yesterday: state.yesterday,
@@ -102,21 +104,36 @@ app.post('/api/sync', async (req, res) => {
   }
 });
 
-// POST /api/daily-cycle/run — Manually execute the 00:00 yesterday settlement + rolling adjustment + today prediction cycle
+// POST /api/daily-cycle/run — Execute the 00:00 yesterday settlement + per-sport rolling adjustment (idempotent per settlement date!)
 app.post('/api/daily-cycle/run', async (req, res) => {
   if (isSyncing) {
     return res.status(409).json({ error: '系統正在更新資料中，請稍候。' });
   }
   isSyncing = true;
   try {
-    const result = await runDailyMidnightCycle(state, '手動觸發 00:00 結算與滾動調參');
-    res.json({ ok: true, result, model: state.model, yesterday: state.yesterday });
+    const result = await runDailyMidnightCycle(state, '手動執行今日結算與各球種調參');
+    res.json({
+      ok: true,
+      skipped: Boolean(result.skipped),
+      result,
+      model: state.model,
+      yesterday: state.yesterday,
+    });
   } catch (err) {
     console.error('[API /api/daily-cycle/run] Error:', err);
     res.status(500).json({ error: err.message });
   } finally {
     isSyncing = false;
   }
+});
+
+// POST /api/model/reset — Reset ALL sports back to clean default weights (Epoch #0)
+app.post('/api/model/reset', (req, res) => {
+  if (isSyncing) {
+    return res.status(409).json({ error: '系統正在更新資料中，請稍候。' });
+  }
+  const model = resetAllModelWeightsToDefault(state);
+  res.json({ ok: true, model });
 });
 
 // POST /api/model/weights — Update the 5 factor weights manually for a specific sport (or all sports) & re-predict

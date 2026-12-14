@@ -162,7 +162,8 @@
           <span id="model-epoch-meta" class="section-sub"></span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button id="btn-run-daily-cycle-2" class="btn btn-slate">模擬執行每日 00:00 各球種獨立調參</button>
+          <button id="btn-reset-all-model" class="btn">全部球種恢復預設</button>
+          <button id="btn-run-daily-cycle-2" class="btn btn-slate">依昨日實際賽果執行調參（每日一次）</button>
         </div>
       </div>
 
@@ -170,7 +171,7 @@
         <div class="section-head">
           <div>
             <h3 class="section-title">五大球種獨立權重總覽</h3>
-            <span class="section-sub">各球種分別計算與每日 00:00 個別調整；休賽期或前日無完賽之球種自動維持原權重。點選任一球種即可於下方微調或檢視走勢。</span>
+            <span class="section-sub">各球種皆由預設權重出發，每日 00:00 僅依前日實際結算結果個別調整一次（重複點擊不重複計算）；休賽期或無完賽球種自動維持原權重。</span>
           </div>
         </div>
         <div id="sport-weights-matrix" class="data-table-wrap"></div>
