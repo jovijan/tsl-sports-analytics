@@ -1318,6 +1318,85 @@ body {
   border: 1px solid var(--border-hairline);
 }
 
+/* Per-Sport Selector Pills & Matrix (Tabs 2 & 3) */
+.sub-sport-pills {
+  display: flex;
+  gap: 6px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.sub-sport-pill {
+  appearance: none;
+  border: 1px solid var(--border-hairline);
+  background: var(--bg-canvas);
+  color: var(--ink-secondary);
+  border-radius: 999px;
+  padding: 5px 12px;
+  font-family: var(--font-sans);
+  font-size: 0.78rem;
+  font-weight: 600;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  transition: all 0.14s ease;
+}
+
+.sub-sport-pill:hover {
+  border-color: var(--border-strong);
+  color: var(--ink-primary);
+}
+
+.sub-sport-pill.active {
+  background: var(--brand-emerald);
+  border-color: var(--brand-emerald);
+  color: #fff;
+}
+
+.sport-matrix-row {
+  cursor: pointer;
+  transition: background 0.12s ease;
+}
+
+.sport-matrix-row.is-selected {
+  background: var(--brand-emerald-soft) !important;
+}
+
+.sport-matrix-row.is-selected td:first-child {
+  box-shadow: inset 3px 0 0 var(--brand-emerald);
+}
+
+.audit-sport-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.audit-sport-card {
+  padding: 9px 11px;
+  border: 1px solid var(--border-hairline);
+  border-radius: var(--radius-sm);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.audit-sport-card.is-unchanged {
+  opacity: 0.72;
+  background: var(--bg-subtle);
+}
+
+.audit-sport-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.8rem;
+}
+
 /* SVG Chart Wrapper */
 .chart-box {
   width: 100%;

@@ -5,6 +5,7 @@ import cron from 'node-cron';
 import {
   ALLOWED_SPORTS,
   FACTOR_META,
+  SPORT_DEFAULT_WEIGHTS,
   TIMEZONE,
   TSL_RULES,
 } from './config.js';
@@ -67,6 +68,7 @@ app.get('/api/overview', (req, res) => {
     yesterdayDate: state.yesterdayDate || getTaipeiDateString(-1),
     allowedSports: ALLOWED_SPORTS,
     factorMeta: FACTOR_META,
+    sportDefaultWeights: SPORT_DEFAULT_WEIGHTS,
     tslRules: TSL_RULES,
     scheduler: getNextMidnightTaipeiInfo(),
     syncStatus: state.syncStatus,
@@ -117,14 +119,23 @@ app.post('/api/daily-cycle/run', async (req, res) => {
   }
 });
 
-// POST /api/model/weights — Update the 5 factor weights manually & re-predict
+// POST /api/model/weights — Update the 5 factor weights manually for a specific sport (or all sports) & re-predict
 app.post('/api/model/weights', (req, res) => {
-  const { weights } = req.body || {};
+  const { sportId, weights } = req.body || {};
   if (!weights || typeof weights !== 'object') {
     return res.status(400).json({ error: '無效的權重格式' });
   }
-  const normalized = updateWeightsManually(state, weights);
-  res.json({ ok: true, weights: normalized });
+  if (sportId && sportId !== 'all' && !ALLOWED_SPORTS[sportId]) {
+    return res.status(400).json({ error: '不支援的運動項目代碼' });
+  }
+  const result = updateWeightsManually(state, weights, sportId === 'all' ? null : sportId);
+  res.json({
+    ok: true,
+    sportId: result.sportId,
+    weights: result.weights,
+    weightsBySport: result.weightsBySport,
+    avgWeights: result.avgWeights,
+  });
 });
 
 // POST /api/model/subitems/:id/toggle — Enable (active) or Disable (pruned/candidate) a reference sub-item

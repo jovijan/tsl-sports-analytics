@@ -121,8 +121,9 @@
         <div class="card-panel">
           <div class="section-head">
             <h3 class="section-title">五大預測因子單獨準確率歸因</h3>
-            <span class="section-sub">作為每日 00:00 滾動式調升/調降權重之依據</span>
+            <span class="section-sub">各球種獨立統計，作為每日 00:00 各球種個別調參依據</span>
           </div>
+          <div id="yesterday-factor-sport-pills" class="sub-sport-pills"></div>
           <div id="yesterday-factor-bars"></div>
         </div>
       </div>
@@ -157,34 +158,50 @@
     <section id="tab-model" class="tab-panel">
       <div class="section-head">
         <div>
-          <h2 class="section-title">五大預測因子權重與滾動式自適應模型</h2>
+          <h2 class="section-title">各球種獨立預測權重與每日滾動調參模型</h2>
           <span id="model-epoch-meta" class="section-sub"></span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap">
-          <button id="btn-run-daily-cycle-2" class="btn btn-slate">模擬執行每日 00:00 滾動調參</button>
+          <button id="btn-run-daily-cycle-2" class="btn btn-slate">模擬執行每日 00:00 各球種獨立調參</button>
         </div>
       </div>
+
+      <div class="card-panel">
+        <div class="section-head">
+          <div>
+            <h3 class="section-title">五大球種獨立權重總覽</h3>
+            <span class="section-sub">各球種分別計算與每日 00:00 個別調整；休賽期或前日無完賽之球種自動維持原權重。點選任一球種即可於下方微調或檢視走勢。</span>
+          </div>
+        </div>
+        <div id="sport-weights-matrix" class="data-table-wrap"></div>
+      </div>
+
+      <div id="model-sport-pills" class="sub-sport-pills" style="margin-bottom:14px"></div>
 
       <div class="two-col-grid">
         <div class="card-panel">
           <div class="section-head">
-            <h3 class="section-title">目前五大核心權重配置 (總和 100%)</h3>
-            <span class="section-sub">可手動微調測試，系統每日 00:00 亦會自動滾動優化</span>
+            <div>
+              <h3 id="model-weight-card-title" class="section-title">球種專屬五大核心權重配置 (總和 100%)</h3>
+              <span id="model-weight-card-sub" class="section-sub">可針對該球種手動微調測試，系統每日 00:00 亦會依該球種賽果獨立滾動優化</span>
+            </div>
           </div>
           <div id="weight-sliders"></div>
           <div style="display:flex;justify-content:space-between;align-items:center;margin-top:14px;gap:10px;flex-wrap:wrap">
             <span id="weight-sum-status" class="mono" style="font-size:0.84rem;font-weight:700">總和：100.0%</span>
             <div style="display:flex;gap:8px">
-              <button id="btn-reset-weights" class="btn btn-sm">恢復預設</button>
-              <button id="btn-save-weights" class="btn btn-primary btn-sm">套用權重並重算今日預測</button>
+              <button id="btn-reset-weights" class="btn btn-sm">恢復該球種預設</button>
+              <button id="btn-save-weights" class="btn btn-primary btn-sm">套用該球種權重並重算預測</button>
             </div>
           </div>
         </div>
 
         <div class="card-panel">
           <div class="section-head">
-            <h3 class="section-title">權重演進與每日準確率走勢</h3>
-            <span class="section-sub">追蹤近多日滾動更新軌跡</span>
+            <div>
+              <h3 id="evolution-chart-title" class="section-title">權重演進與每日準確率走勢</h3>
+              <span class="section-sub">追蹤該球種近多日獨立滾動更新軌跡</span>
+            </div>
           </div>
           <div id="evolution-chart" class="chart-box"></div>
         </div>
@@ -213,8 +230,8 @@
 
       <div class="card-panel">
         <div class="section-head">
-          <h3 class="section-title">每日 00:00 滾動調整稽核日誌</h3>
-          <span class="section-sub">完整記錄每次權重增減幅與參考項目上下架原因</span>
+          <h3 class="section-title">每日 00:00 各球種獨立調參稽核日誌</h3>
+          <span class="section-sub">完整記錄每次各球種獨立權重增減幅、休賽維持狀態與參考項目上下架原因</span>
         </div>
         <div id="audit-log-list" class="audit-list"></div>
       </div>

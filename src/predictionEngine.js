@@ -1,4 +1,4 @@
-import { FACTOR_META, TSL_RULES } from './config.js';
+import { FACTOR_META, TSL_RULES, getDefaultWeightsForSport } from './config.js';
 
 function clamp(val, min, max) {
   return Math.min(max, Math.max(min, val));
@@ -17,9 +17,12 @@ function getActiveSubItems(subItems, factorId) {
   return (subItems || []).filter((s) => s.factor === factorId && s.status === 'active');
 }
 
-// Compute the 5-factor analytical breakdown for a single match
+// Compute the 5-factor analytical breakdown for a single match using its sport-specific weights
 export function predictMatch(match, model) {
-  const weights = model.weights;
+  const weights =
+    model?.weightsBySport?.[match.sportId] ||
+    model?.weights ||
+    getDefaultWeightsForSport(match.sportId);
   const subItems = model.subItems || [];
   const threeWay = Boolean(match.tslMeta?.threeWay);
   const seed = stableHash(match.id + match.eventCode);
@@ -396,6 +399,8 @@ export function predictMatch(match, model) {
   const consensusCount = factors.filter((f) => f.lean === consensusSide).length;
 
   return {
+    weightSportId: match.sportId,
+    usedWeights: { ...weights },
     probabilities: {
       away: +(normAway * 100).toFixed(1),
       home: +(normHome * 100).toFixed(1),

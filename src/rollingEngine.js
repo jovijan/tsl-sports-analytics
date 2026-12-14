@@ -1,15 +1,25 @@
-import { ALLOWED_SPORTS, ALLOWED_SPORT_IDS, FACTOR_META } from './config.js';
+import {
+  ALLOWED_SPORTS,
+  ALLOWED_SPORT_IDS,
+  FACTOR_META,
+  getDefaultWeightsForSport,
+} from './config.js';
 import {
   fetchAllTodayMatches,
   fetchYesterdayCompletedMatches,
   probeTslOfficial,
 } from './dataFetcher.js';
 import { generateAiParlays, predictMatch } from './predictionEngine.js';
-import { getTaipeiDateString, getTaipeiTimeLabel, saveState } from './store.js';
+import {
+  computeAverageWeights,
+  getTaipeiDateString,
+  getTaipeiTimeLabel,
+  saveState,
+} from './store.js';
 
 const FACTOR_IDS = Object.keys(FACTOR_META);
 
-function normalizeWeights(rawWeights) {
+export function normalizeWeights(rawWeights) {
   const clamped = {};
   for (const id of FACTOR_IDS) {
     clamped[id] = Math.min(36, Math.max(8, Number(rawWeights[id] ?? 20)));
@@ -29,14 +39,32 @@ function normalizeWeights(rawWeights) {
   return normalized;
 }
 
-// Evaluate and settle yesterday's real completed games from ESPN
+// Evaluate and settle yesterday's real completed games from ESPN (overall + independent per sport)
 export async function settleYesterdayResults(state) {
   const completed = await fetchYesterdayCompletedMatches();
   const settledMatches = [];
 
   const sportStats = {};
+  const factorStatsBySport = {};
   for (const sId of ALLOWED_SPORT_IDS) {
-    sportStats[sId] = { sportId: sId, sportZh: ALLOWED_SPORTS[sId].nameZh, total: 0, hits: 0, accuracy: null };
+    sportStats[sId] = {
+      sportId: sId,
+      sportZh: ALLOWED_SPORTS[sId].nameZh,
+      total: 0,
+      hits: 0,
+      accuracy: null,
+      byFactor: [],
+    };
+    factorStatsBySport[sId] = {};
+    for (const fId of FACTOR_IDS) {
+      factorStatsBySport[sId][fId] = {
+        id: fId,
+        nameZh: FACTOR_META[fId].nameZh,
+        total: 0,
+        hits: 0,
+        accuracy: null,
+      };
+    }
   }
 
   const factorStats = {};
@@ -66,7 +94,6 @@ export async function settleYesterdayResults(state) {
     // Settle recommended TSL market accurately against real final score
     let isHit = false;
     let isPush = false;
-    const scoreDiffHome = m.home.score - m.away.score;
 
     if (rec.marketKey === 'moneyline') {
       isHit = rec.side === m.actualOutcome;
@@ -83,14 +110,20 @@ export async function settleYesterdayResults(state) {
       else isHit = m.totalScore < m.tsl.total.line;
     }
 
-    // Track moneyline accuracy per factor for rolling weight attribution
+    // Track moneyline accuracy per factor (both overall and per sport for independent daily adjustment)
     for (const f of pred.factors) {
       factorStats[f.id].total += 1;
+      const sportF = factorStatsBySport[m.sportId]?.[f.id];
+      if (sportF) sportF.total += 1;
+
       const factorCorrect =
         m.actualOutcome === 'draw'
           ? Math.abs(f.homeProb - f.awayProb) < 8
           : f.lean === m.actualOutcome;
-      if (factorCorrect) factorStats[f.id].hits += 1;
+      if (factorCorrect) {
+        factorStats[f.id].hits += 1;
+        if (sportF) sportF.hits += 1;
+      }
     }
 
     if (!isPush) {
@@ -123,9 +156,17 @@ export async function settleYesterdayResults(state) {
     });
   }
 
+  const byFactorBySport = {};
   for (const sId of ALLOWED_SPORT_IDS) {
     const st = sportStats[sId];
     st.accuracy = st.total > 0 ? +((st.hits / st.total) * 100).toFixed(1) : null;
+    for (const fId of FACTOR_IDS) {
+      const sf = factorStatsBySport[sId][fId];
+      sf.accuracy = sf.total > 0 ? +((sf.hits / sf.total) * 100).toFixed(1) : null;
+    }
+    const factorArr = Object.values(factorStatsBySport[sId]);
+    st.byFactor = factorArr;
+    byFactorBySport[sId] = factorArr;
   }
 
   for (const fId of FACTOR_IDS) {
@@ -152,51 +193,155 @@ export async function settleYesterdayResults(state) {
       netProfitUnits: +(totalReturnUnits - totalStakeUnits).toFixed(2),
       bySport: Object.values(sportStats),
       byFactor: Object.values(factorStats),
+      byFactorBySport,
     },
   };
 
   return state.yesterday;
 }
 
-// Rolling weight update + reference sub-item addition/removal (滾動式調整權重與參考項目的增減)
+// Independent Per-Sport Rolling Weight Update + Reference Sub-Item Addition/Removal
+// (各球種獨立結算、每日 00:00 個別調整權重與參考項目增減)
 export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自動排程') {
   const summary = state.yesterday?.summary;
   if (!summary || !summary.byFactor || summary.settledCount === 0) {
     return null;
   }
 
-  const prevWeights = { ...state.model.weights };
-  const factorAccMap = {};
-  for (const f of summary.byFactor) {
-    factorAccMap[f.id] = f.accuracy;
+  const todayStr = getTaipeiDateString(0);
+  if (!state.model.weightsBySport) state.model.weightsBySport = {};
+  if (!state.model.sportEpochs) state.model.sportEpochs = {};
+
+  const prevAvgWeights = { ...state.model.weights };
+  const sportSummaryById = new Map((summary.bySport || []).map((s) => [s.sportId, s]));
+  const sportAdjustments = {};
+  const adjustedSportNames = [];
+  const unchangedSportNames = [];
+
+  for (const sId of ALLOWED_SPORT_IDS) {
+    const sportMeta = ALLOWED_SPORTS[sId];
+    const prevW = {
+      ...(state.model.weightsBySport[sId] || getDefaultWeightsForSport(sId)),
+    };
+    const spStat = sportSummaryById.get(sId);
+    const sportFactorList = summary.byFactorBySport?.[sId] || spStat?.byFactor || [];
+    const sampleCount = sportFactorList.reduce((max, f) => Math.max(max, f.total || 0), 0);
+
+    if (!state.model.sportEpochs[sId]) {
+      state.model.sportEpochs[sId] = {
+        epoch: 1,
+        lastAdjustedDate: null,
+        lastSettledMatches: 0,
+      };
+    }
+
+    if (sampleCount === 0) {
+      // No completed games for this sport yesterday -> keep its independent weights untouched
+      const zeroDeltas = {};
+      for (const id of FACTOR_IDS) zeroDeltas[id] = 0;
+
+      state.model.weightsBySport[sId] = prevW;
+      sportAdjustments[sId] = {
+        sportId: sId,
+        sportZh: sportMeta.nameZh,
+        settledCount: 0,
+        hits: 0,
+        accuracy: null,
+        adjusted: false,
+        reason: '昨日無完賽場次，維持既有專屬權重',
+        prevWeights: { ...prevW },
+        newWeights: { ...prevW },
+        weightDeltas: zeroDeltas,
+        factorAccuracies: null,
+      };
+      unchangedSportNames.push(sportMeta.nameZh);
+      continue;
+    }
+
+    const factorAccMap = {};
+    for (const f of sportFactorList) {
+      factorAccMap[f.id] = f.accuracy ?? 50.0;
+    }
+    const meanAcc =
+      FACTOR_IDS.reduce((acc, id) => acc + (factorAccMap[id] ?? 50), 0) / FACTOR_IDS.length;
+
+    // Multiplicative weights update scaled smoothly by that sport's sample size
+    // Bounded daily exponent prevents noisy small-sample days from causing extreme swings
+    const sampleScale = Math.min(1, Math.sqrt(sampleCount / 8));
+    const eta = 0.008 * sampleScale;
+    const updatedRaw = {};
+    for (const id of FACTOR_IDS) {
+      const diff = (factorAccMap[id] ?? meanAcc) - meanAcc;
+      const step = Math.min(0.16, Math.max(-0.16, eta * diff));
+      updatedRaw[id] = prevW[id] * Math.exp(step);
+    }
+    const newW = normalizeWeights(updatedRaw);
+
+    const deltas = {};
+    for (const id of FACTOR_IDS) {
+      deltas[id] = +(newW[id] - prevW[id]).toFixed(1);
+    }
+
+    const sortedDeltas = FACTOR_IDS.map((id) => ({ id, delta: deltas[id] })).sort(
+      (a, b) => b.delta - a.delta
+    );
+    const topUp = sortedDeltas[0];
+    const topDown = sortedDeltas[sortedDeltas.length - 1];
+
+    let sportReason = `昨日結算 ${spStat?.total ?? sampleCount} 場`;
+    if (spStat && spStat.total > 0) {
+      sportReason += `命中 ${spStat.hits} 場 (${spStat.accuracy}%)`;
+    }
+    if (topUp.delta > 0) {
+      sportReason += `，調升「${FACTOR_META[topUp.id].shortZh}」(+${topUp.delta}%)`;
+    }
+    if (topDown.delta < 0) {
+      sportReason += `，調降「${FACTOR_META[topDown.id].shortZh}」(${topDown.delta}%)`;
+    }
+    if (topUp.delta === 0 && topDown.delta === 0) {
+      sportReason += '，各因子表現均衡，權重維持穩定';
+    }
+
+    state.model.weightsBySport[sId] = newW;
+    state.model.sportEpochs[sId].epoch = (state.model.sportEpochs[sId].epoch || 0) + 1;
+    state.model.sportEpochs[sId].lastAdjustedDate = todayStr;
+    state.model.sportEpochs[sId].lastSettledMatches = sampleCount;
+
+    sportAdjustments[sId] = {
+      sportId: sId,
+      sportZh: sportMeta.nameZh,
+      settledCount: spStat?.total ?? sampleCount,
+      hits: spStat?.hits ?? 0,
+      accuracy: spStat?.accuracy ?? null,
+      adjusted: true,
+      reason: sportReason,
+      prevWeights: { ...prevW },
+      newWeights: { ...newW },
+      weightDeltas: deltas,
+      factorAccuracies: factorAccMap,
+    };
+    adjustedSportNames.push(sportMeta.nameZh);
   }
 
-  const meanAcc =
-    FACTOR_IDS.reduce((acc, id) => acc + (factorAccMap[id] ?? 50), 0) / FACTOR_IDS.length;
-
-  // Multiplicative weights update (eta = 0.018) to smoothly reward higher-accuracy factors
-  const eta = 0.018;
-  const updatedRaw = {};
-  for (const id of FACTOR_IDS) {
-    const diff = (factorAccMap[id] ?? meanAcc) - meanAcc;
-    updatedRaw[id] = prevWeights[id] * Math.exp(eta * diff);
-  }
-  const newWeights = normalizeWeights(updatedRaw);
-
+  // Recompute overall average weights across the 5 sports for overview compatibility
+  const newAvgWeights = computeAverageWeights(state.model.weightsBySport);
   const weightDeltas = {};
   for (const id of FACTOR_IDS) {
-    weightDeltas[id] = +(newWeights[id] - prevWeights[id]).toFixed(1);
+    weightDeltas[id] = +(newAvgWeights[id] - prevAvgWeights[id]).toFixed(1);
   }
 
   // Rolling evaluation & addition/removal of Reference Sub-Items (參考項目增減)
+  const overallFactorAccMap = {};
+  for (const f of summary.byFactor) {
+    overallFactorAccMap[f.id] = f.accuracy;
+  }
   const addedItems = [];
   const removedItems = [];
-  const todayStr = getTaipeiDateString(0);
 
   // Update active sub-items' rolling accuracy based on their parent factor performance
   for (const sub of state.model.subItems) {
     if (sub.status === 'active') {
-      const parentAcc = factorAccMap[sub.factor] ?? summary.accuracy;
+      const parentAcc = overallFactorAccMap[sub.factor] ?? summary.accuracy;
       // Exponential moving average with small sub-item specific variance
       const subNoise = ((sub.id.length * 7 + state.model.epoch * 3) % 9) - 4;
       const obsAcc = Math.min(82, Math.max(30, parentAcc + subNoise));
@@ -235,7 +380,6 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
     .sort((a, b) => b.rollingAccuracy - a.rollingAccuracy);
 
   if (candidates.length > 0) {
-    // Prefer candidate belonging to a factor that gained weight or lost a pruned item
     const promoted =
       candidates.find((c) => removedItems.some((r) => r.factor === c.factor)) ||
       candidates[0];
@@ -249,19 +393,13 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
     });
   }
 
-  // Identify top gainer & top reducer for human-readable Traditional Chinese summary
-  const sortedDeltas = FACTOR_IDS.map((id) => ({ id, delta: weightDeltas[id] })).sort(
-    (a, b) => b.delta - a.delta
-  );
-  const topUp = sortedDeltas[0];
-  const topDown = sortedDeltas[sortedDeltas.length - 1];
-
+  // Build concise human-readable Traditional Chinese summary covering per-sport adjustments
   let summaryText = `昨日結算 ${summary.settledCount} 場命中 ${summary.hits} 場 (命中率 ${summary.accuracy}%，ROI ${summary.roi >= 0 ? '+' : ''}${summary.roi}%)。`;
-  if (topUp.delta > 0) {
-    summaryText += `調升「${FACTOR_META[topUp.id].nameZh}」(${topUp.delta > 0 ? '+' : ''}${topUp.delta}%)`;
+  if (adjustedSportNames.length > 0) {
+    summaryText += `已個別調參：${adjustedSportNames.join('、')}`;
   }
-  if (topDown.delta < 0) {
-    summaryText += `，調降「${FACTOR_META[topDown.id].nameZh}」(${topDown.delta}%)`;
+  if (unchangedSportNames.length > 0) {
+    summaryText += `；無完賽維持原權重：${unchangedSportNames.join('、')}`;
   }
   if (addedItems.length > 0) {
     summaryText += `；新增參考項目「${addedItems[0].nameZh}」`;
@@ -271,7 +409,7 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
   }
   summaryText += '。';
 
-  state.model.weights = newWeights;
+  state.model.weights = newAvgWeights;
   state.model.epoch += 1;
   state.model.lastDailyRunDate = todayStr;
   state.model.lastDailyRunAt = getTaipeiTimeLabel(new Date());
@@ -283,6 +421,7 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
     trigger: triggerLabel,
     yesterdayAccuracy: summary.accuracy,
     weightDeltas,
+    sportAdjustments,
     addedItems,
     removedItems,
     summary: summaryText,
@@ -291,7 +430,19 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
   state.model.adjustmentLog.unshift(logEntry);
   if (state.model.adjustmentLog.length > 30) state.model.adjustmentLog.pop();
 
-  // Upsert today's entry in dailyHistory
+  // Upsert yesterday's entry in dailyHistory with full per-sport snapshots
+  const weightsBySportAfter = {};
+  const bySportSnapshot = {};
+  for (const sId of ALLOWED_SPORT_IDS) {
+    weightsBySportAfter[sId] = { ...state.model.weightsBySport[sId] };
+    bySportSnapshot[sId] = {
+      sportId: sId,
+      sportZh: ALLOWED_SPORTS[sId].nameZh,
+      accuracy: sportAdjustments[sId].accuracy,
+      adjusted: sportAdjustments[sId].adjusted,
+    };
+  }
+
   const histIdx = state.model.dailyHistory.findIndex((h) => h.date === state.yesterday.date);
   const histRecord = {
     date: state.yesterday.date,
@@ -299,7 +450,9 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
     hits: summary.hits,
     accuracy: summary.accuracy,
     roi: summary.roi,
-    weightsAfter: { ...newWeights },
+    weightsAfter: { ...newAvgWeights },
+    weightsBySportAfter,
+    bySport: bySportSnapshot,
   };
   if (histIdx >= 0) {
     state.model.dailyHistory[histIdx] = histRecord;
@@ -414,7 +567,7 @@ export async function syncLiveDataAndPredictions(state) {
 
 // Complete Daily 00:00 Asia/Taipei Cycle
 export async function runDailyMidnightCycle(state, triggerLabel = '每日 00:00 自動排程') {
-  console.log(`[RollingEngine] Running daily 00:00 cycle (${triggerLabel})...`);
+  console.log(`[RollingEngine] Running daily 00:00 per-sport cycle (${triggerLabel})...`);
   await settleYesterdayResults(state);
   const logEntry = applyRollingAdjustment(state, triggerLabel);
   await syncLiveDataAndPredictions(state);
@@ -426,9 +579,28 @@ export async function runDailyMidnightCycle(state, triggerLabel = '每日 00:00 
   };
 }
 
-export function updateWeightsManually(state, newWeightsInput) {
-  state.model.weights = normalizeWeights(newWeightsInput);
+// Update weights manually for a specific sport (or all sports if sportId is omitted)
+export function updateWeightsManually(state, newWeightsInput, sportId = null) {
+  const normalized = normalizeWeights(newWeightsInput);
+  if (!state.model.weightsBySport) state.model.weightsBySport = {};
+
+  if (sportId && ALLOWED_SPORTS[sportId]) {
+    state.model.weightsBySport[sportId] = normalized;
+  } else {
+    for (const sId of ALLOWED_SPORT_IDS) {
+      state.model.weightsBySport[sId] = { ...normalized };
+    }
+  }
+
+  state.model.weights = computeAverageWeights(state.model.weightsBySport);
   recomputeAllPredictions(state);
   saveState(state);
-  return state.model.weights;
+
+  return {
+    sportId: sportId && ALLOWED_SPORTS[sportId] ? sportId : 'all',
+    weights: normalized,
+    weightsBySport: state.model.weightsBySport,
+    avgWeights: state.model.weights,
+  };
 }
+

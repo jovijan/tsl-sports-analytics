@@ -112,6 +112,57 @@ export const FACTOR_META = {
   },
 };
 
+// Independent initial 5-factor weights per sport (each sums to 100.0%)
+export const SPORT_DEFAULT_WEIGHTS = {
+  basketball: {
+    historical_data: 20.0,
+    line_movement: 20.0,
+    money_flow: 18.0,
+    external_odds: 22.0,
+    player_analysis: 20.0,
+  },
+  soccer: {
+    historical_data: 24.0,
+    line_movement: 19.0,
+    money_flow: 17.0,
+    external_odds: 24.0,
+    player_analysis: 16.0,
+  },
+  baseball: {
+    historical_data: 22.0,
+    line_movement: 18.0,
+    money_flow: 16.0,
+    external_odds: 20.0,
+    player_analysis: 24.0,
+  },
+  tennis: {
+    historical_data: 23.0,
+    line_movement: 18.0,
+    money_flow: 16.0,
+    external_odds: 21.0,
+    player_analysis: 22.0,
+  },
+  ice_hockey: {
+    historical_data: 20.0,
+    line_movement: 20.0,
+    money_flow: 19.0,
+    external_odds: 22.0,
+    player_analysis: 19.0,
+  },
+};
+
+export function getDefaultWeightsForSport(sportId) {
+  const preset = SPORT_DEFAULT_WEIGHTS[sportId];
+  if (preset) return { ...preset };
+  return {
+    historical_data: FACTOR_META.historical_data.defaultWeight,
+    line_movement: FACTOR_META.line_movement.defaultWeight,
+    money_flow: FACTOR_META.money_flow.defaultWeight,
+    external_odds: FACTOR_META.external_odds.defaultWeight,
+    player_analysis: FACTOR_META.player_analysis.defaultWeight,
+  };
+}
+
 // Reference Sub-Items (參考項目) — actively evaluated, pruned, and promoted daily at 00:00
 export const INITIAL_SUB_ITEMS = [
   // Historical Data
