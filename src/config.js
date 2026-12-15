@@ -110,16 +110,41 @@ export const FACTOR_META = {
     defaultWeight: 18.0,
     color: '#b53838',
   },
+  three_point_shooting: {
+    id: 'three_point_shooting',
+    nameZh: '球隊近期三分命中率',
+    shortZh: '三分命中率',
+    description: 'NBA 球隊近 5 場實戰三分球命中率（3P%）、場均三分命中數（3PM）與外線火力差值（籃球專屬權重）。',
+    defaultWeight: 14.0,
+    color: '#7c3aed',
+    sportsOnly: ['basketball'],
+  },
 };
 
-// Independent initial 5-factor weights per sport (each sums to 100.0%)
+export const CORE_FACTOR_IDS = [
+  'historical_data',
+  'line_movement',
+  'money_flow',
+  'external_odds',
+  'player_analysis',
+];
+
+export function getFactorIdsForSport(sportId) {
+  if (sportId === 'basketball') {
+    return [...CORE_FACTOR_IDS, 'three_point_shooting'];
+  }
+  return [...CORE_FACTOR_IDS];
+}
+
+// Independent initial weights per sport (each sums to 100.0%; basketball includes 6th factor: three_point_shooting)
 export const SPORT_DEFAULT_WEIGHTS = {
   basketball: {
-    historical_data: 20.0,
-    line_movement: 20.0,
-    money_flow: 18.0,
-    external_odds: 22.0,
-    player_analysis: 20.0,
+    historical_data: 17.0,
+    line_movement: 17.0,
+    money_flow: 15.0,
+    external_odds: 19.0,
+    player_analysis: 18.0,
+    three_point_shooting: 14.0,
   },
   soccer: {
     historical_data: 24.0,
@@ -195,6 +220,10 @@ export const INITIAL_SUB_ITEMS = [
   { id: 'roster_depth_index', factor: 'player_analysis', nameZh: '板凳深度與輪換完整度', status: 'active', weight: 0.85, rollingAccuracy: 51.8, sampleSize: 38, addedDate: '2026-12-01' },
   { id: 'starter_goalie_pitcher', factor: 'player_analysis', nameZh: '先發門將SV% / 先發投手ERA指標', status: 'candidate', weight: 1.05, rollingAccuracy: 61.2, sampleSize: 26, addedDate: null },
   { id: 'xg_serve_hold_metric', factor: 'player_analysis', nameZh: '足球xG預期進球 / 網球保發率', status: 'candidate', weight: 1.0, rollingAccuracy: 59.8, sampleSize: 23, addedDate: null },
+
+  // Basketball-Specific: Team Recent 3-Point Shooting
+  { id: 'nba_recent_3p_pct', factor: 'three_point_shooting', nameZh: 'NBA 近5場三分命中率差值 (3P%)', status: 'active', weight: 1.05, rollingAccuracy: 60.8, sampleSize: 30, addedDate: '2026-12-15' },
+  { id: 'nba_recent_3pm_volume', factor: 'three_point_shooting', nameZh: 'NBA 場均三分命中數與出手量 (3PM/3PA)', status: 'active', weight: 0.95, rollingAccuracy: 57.4, sampleSize: 30, addedDate: '2026-12-15' },
 ];
 
 // Team Name Traditional Chinese Dictionary (Taiwan Sports Lottery conventions)

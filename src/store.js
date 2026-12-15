@@ -4,16 +4,17 @@ import { fileURLToPath } from 'node:url';
 import {
   ALLOWED_SPORTS,
   ALLOWED_SPORT_IDS,
+  CORE_FACTOR_IDS,
   FACTOR_META,
   INITIAL_SUB_ITEMS,
   TIMEZONE,
   getDefaultWeightsForSport,
+  getFactorIdsForSport,
 } from './config.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
 const STATE_FILE = path.join(DATA_DIR, 'state.json');
-const FACTOR_IDS = Object.keys(FACTOR_META);
 
 export function getTaipeiDateString(offsetDays = 0) {
   const now = new Date();
@@ -43,21 +44,26 @@ export function getTaipeiTimeLabel(date = new Date()) {
   }).format(date);
 }
 
+// Compute cross-sport average across the 5 shared core factors (normalized to 100%)
 export function computeAverageWeights(weightsBySport) {
   const validSportIds = ALLOWED_SPORT_IDS.filter((sId) => weightsBySport?.[sId]);
   if (validSportIds.length === 0) {
-    return getDefaultWeightsForSport('basketball');
+    return getDefaultWeightsForSport('soccer');
   }
+  const raw = {};
+  for (const fId of CORE_FACTOR_IDS) {
+    raw[fId] =
+      validSportIds.reduce((sum, sId) => sum + Number(weightsBySport[sId][fId] ?? 20), 0) /
+      validSportIds.length;
+  }
+  const total = CORE_FACTOR_IDS.reduce((acc, fId) => acc + raw[fId], 0) || 100;
   const avg = {};
   let running = 0;
-  FACTOR_IDS.forEach((fId, idx) => {
-    if (idx === FACTOR_IDS.length - 1) {
+  CORE_FACTOR_IDS.forEach((fId, idx) => {
+    if (idx === CORE_FACTOR_IDS.length - 1) {
       avg[fId] = +(100 - running).toFixed(1);
     } else {
-      const mean =
-        validSportIds.reduce((sum, sId) => sum + Number(weightsBySport[sId][fId] ?? 20), 0) /
-        validSportIds.length;
-      const rounded = +mean.toFixed(1);
+      const rounded = +((raw[fId] / total) * 100).toFixed(1);
       avg[fId] = rounded;
       running += rounded;
     }
@@ -149,6 +155,7 @@ export function createInitialState() {
 }
 
 // Ensure v3 clean per-sport model schema; automatically resets legacy/polluted pre-v3 models to clean defaults
+// and seamlessly adds newly introduced sport-specific factors (e.g. basketball three_point_shooting).
 export function ensurePerSportModelState(state) {
   if (!state || !state.model) return state;
   let migrated = false;
@@ -176,12 +183,62 @@ export function ensurePerSportModelState(state) {
   }
 
   for (const sId of ALLOWED_SPORT_IDS) {
+    const sportFactorIds = getFactorIdsForSport(sId);
     const existing = state.model.weightsBySport[sId];
-    const hasAllFactors =
-      existing && FACTOR_IDS.every((fId) => typeof existing[fId] === 'number' && !Number.isNaN(existing[fId]));
-    if (!hasAllFactors) {
+    const hasCoreFactors =
+      existing && CORE_FACTOR_IDS.every((fId) => typeof existing[fId] === 'number' && !Number.isNaN(existing[fId]));
+    const hasAllSportFactors =
+      existing && sportFactorIds.every((fId) => typeof existing[fId] === 'number' && !Number.isNaN(existing[fId]));
+
+    if (!hasCoreFactors) {
       state.model.weightsBySport[sId] = getDefaultWeightsForSport(sId);
       migrated = true;
+    } else if (!hasAllSportFactors) {
+      // Seamlessly add newly introduced sport-specific factor(s) while preserving learned ratios
+      const defaults = getDefaultWeightsForSport(sId);
+      const sportEp = state.model.sportEpochs?.[sId]?.epoch || 0;
+      if (sportEp === 0) {
+        state.model.weightsBySport[sId] = defaults;
+      } else {
+        const missingIds = sportFactorIds.filter(
+          (fId) => typeof existing[fId] !== 'number' || Number.isNaN(existing[fId])
+        );
+        const addedWeightSum = missingIds.reduce((acc, fId) => acc + Number(defaults[fId] ?? 14), 0);
+        const keepIds = sportFactorIds.filter((fId) => !missingIds.includes(fId));
+        const keepSum = keepIds.reduce((acc, fId) => acc + Number(existing[fId] ?? 20), 0) || 100;
+        const targetKeepSum = Math.max(40, 100 - addedWeightSum);
+        const nextW = {};
+        let running = 0;
+        sportFactorIds.forEach((fId, idx) => {
+          if (idx === sportFactorIds.length - 1) {
+            nextW[fId] = +(100 - running).toFixed(1);
+          } else if (missingIds.includes(fId)) {
+            const val = +Number(defaults[fId] ?? 14).toFixed(1);
+            nextW[fId] = val;
+            running += val;
+          } else {
+            const val = +((Number(existing[fId]) / keepSum) * targetKeepSum).toFixed(1);
+            nextW[fId] = val;
+            running += val;
+          }
+        });
+        state.model.weightsBySport[sId] = nextW;
+      }
+      migrated = true;
+    }
+  }
+
+  // Ensure any newly introduced default sub-items (e.g. NBA 3P%) exist in subItems
+  if (!Array.isArray(state.model.subItems)) {
+    state.model.subItems = INITIAL_SUB_ITEMS.map((item) => ({ ...item }));
+    migrated = true;
+  } else {
+    const existingSubIds = new Set(state.model.subItems.map((s) => s.id));
+    for (const defItem of INITIAL_SUB_ITEMS) {
+      if (!existingSubIds.has(defItem.id)) {
+        state.model.subItems.push({ ...defItem });
+        migrated = true;
+      }
     }
   }
 

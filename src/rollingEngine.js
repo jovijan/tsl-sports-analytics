@@ -1,8 +1,10 @@
 import {
   ALLOWED_SPORTS,
   ALLOWED_SPORT_IDS,
+  CORE_FACTOR_IDS,
   FACTOR_META,
   getDefaultWeightsForSport,
+  getFactorIdsForSport,
 } from './config.js';
 import {
   fetchAllTodayMatches,
@@ -17,19 +19,21 @@ import {
   saveState,
 } from './store.js';
 
-const FACTOR_IDS = Object.keys(FACTOR_META);
+const ALL_FACTOR_IDS = Object.keys(FACTOR_META);
 const ARCHIVE_RETENTION_MS = 7 * 86400000;
 
-export function normalizeWeights(rawWeights) {
+export function normalizeWeights(rawWeights, sportId = null) {
+  const factorIds = getFactorIdsForSport(sportId);
+  const minW = factorIds.length >= 6 ? 6 : 8;
   const clamped = {};
-  for (const id of FACTOR_IDS) {
-    clamped[id] = Math.min(36, Math.max(8, Number(rawWeights[id] ?? 20)));
+  for (const id of factorIds) {
+    clamped[id] = Math.min(36, Math.max(minW, Number(rawWeights?.[id] ?? FACTOR_META[id]?.defaultWeight ?? 18)));
   }
-  const sum = FACTOR_IDS.reduce((acc, id) => acc + clamped[id], 0);
+  const sum = factorIds.reduce((acc, id) => acc + clamped[id], 0);
   const normalized = {};
   let running = 0;
-  FACTOR_IDS.forEach((id, idx) => {
-    if (idx === FACTOR_IDS.length - 1) {
+  factorIds.forEach((id, idx) => {
+    if (idx === factorIds.length - 1) {
       normalized[id] = +(100 - running).toFixed(1);
     } else {
       const val = +((clamped[id] / sum) * 100).toFixed(1);
@@ -198,7 +202,7 @@ function aggregateEvaluatedMatches(evaluatedList) {
       byFactor: [],
     };
     factorStatsBySport[sId] = {};
-    for (const fId of FACTOR_IDS) {
+    for (const fId of getFactorIdsForSport(sId)) {
       factorStatsBySport[sId][fId] = {
         id: fId,
         nameZh: FACTOR_META[fId].nameZh,
@@ -210,7 +214,7 @@ function aggregateEvaluatedMatches(evaluatedList) {
   }
 
   const factorStats = {};
-  for (const fId of FACTOR_IDS) {
+  for (const fId of ALL_FACTOR_IDS) {
     factorStats[fId] = { id: fId, nameZh: FACTOR_META[fId].nameZh, total: 0, hits: 0, accuracy: 50.0 };
   }
 
@@ -251,7 +255,7 @@ function aggregateEvaluatedMatches(evaluatedList) {
   for (const sId of ALLOWED_SPORT_IDS) {
     const st = sportStats[sId];
     st.accuracy = st.total > 0 ? +((st.hits / st.total) * 100).toFixed(1) : null;
-    for (const fId of FACTOR_IDS) {
+    for (const fId of getFactorIdsForSport(sId)) {
       const sf = factorStatsBySport[sId][fId];
       sf.accuracy = sf.total > 0 ? +((sf.hits / sf.total) * 100).toFixed(1) : null;
     }
@@ -260,7 +264,7 @@ function aggregateEvaluatedMatches(evaluatedList) {
     byFactorBySport[sId] = factorArr;
   }
 
-  for (const fId of FACTOR_IDS) {
+  for (const fId of ALL_FACTOR_IDS) {
     const fs = factorStats[fId];
     fs.accuracy = fs.total > 0 ? +((fs.hits / fs.total) * 100).toFixed(1) : 50.0;
   }
@@ -361,6 +365,7 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
 
   for (const sId of ALLOWED_SPORT_IDS) {
     const sportMeta = ALLOWED_SPORTS[sId];
+    const sportFactorIds = getFactorIdsForSport(sId);
     const prevW = {
       ...(state.model.weightsBySport[sId] || getDefaultWeightsForSport(sId)),
     };
@@ -380,7 +385,7 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
 
     if (sampleCount === 0 || state.model.sportEpochs[sId].lastSettledResultDate === resultDate) {
       const zeroDeltas = {};
-      for (const id of FACTOR_IDS) zeroDeltas[id] = 0;
+      for (const id of sportFactorIds) zeroDeltas[id] = 0;
 
       state.model.weightsBySport[sId] = prevW;
       sportAdjustments[sId] = {
@@ -408,25 +413,25 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
       factorAccMap[f.id] = f.accuracy ?? 50.0;
     }
     const meanAcc =
-      FACTOR_IDS.reduce((acc, id) => acc + (factorAccMap[id] ?? 50), 0) / FACTOR_IDS.length;
+      sportFactorIds.reduce((acc, id) => acc + (factorAccMap[id] ?? 50), 0) / sportFactorIds.length;
 
     // Smooth bounded multiplicative update scaled by that sport's actual sample size
     const sampleScale = Math.min(1, Math.sqrt(sampleCount / 8));
     const eta = 0.008 * sampleScale;
     const updatedRaw = {};
-    for (const id of FACTOR_IDS) {
+    for (const id of sportFactorIds) {
       const diff = (factorAccMap[id] ?? meanAcc) - meanAcc;
       const step = Math.min(0.14, Math.max(-0.14, eta * diff));
-      updatedRaw[id] = prevW[id] * Math.exp(step);
+      updatedRaw[id] = (prevW[id] ?? FACTOR_META[id]?.defaultWeight ?? 16) * Math.exp(step);
     }
-    const newW = normalizeWeights(updatedRaw);
+    const newW = normalizeWeights(updatedRaw, sId);
 
     const deltas = {};
-    for (const id of FACTOR_IDS) {
-      deltas[id] = +(newW[id] - prevW[id]).toFixed(1);
+    for (const id of sportFactorIds) {
+      deltas[id] = +(newW[id] - (prevW[id] ?? 0)).toFixed(1);
     }
 
-    const sortedDeltas = FACTOR_IDS.map((id) => ({ id, delta: deltas[id] })).sort(
+    const sortedDeltas = sportFactorIds.map((id) => ({ id, delta: deltas[id] })).sort(
       (a, b) => b.delta - a.delta
     );
     const topUp = sortedDeltas[0];
@@ -470,11 +475,11 @@ export function applyRollingAdjustment(state, triggerLabel = '每日 00:00 自�
     adjustedSportNames.push(sportMeta.nameZh);
   }
 
-  // Recompute overall average weights across the 5 sports for overview compatibility
+  // Recompute overall average weights across the 5 shared core factors for overview compatibility
   const newAvgWeights = computeAverageWeights(state.model.weightsBySport);
   const weightDeltas = {};
-  for (const id of FACTOR_IDS) {
-    weightDeltas[id] = +(newAvgWeights[id] - prevAvgWeights[id]).toFixed(1);
+  for (const id of CORE_FACTOR_IDS) {
+    weightDeltas[id] = +(newAvgWeights[id] - (prevAvgWeights[id] ?? 20)).toFixed(1);
   }
 
   // Rolling evaluation & addition/removal of Reference Sub-Items (參考項目增減)
@@ -752,15 +757,17 @@ export async function runDailyMidnightCycle(state, triggerLabel = '每日 00:00 
 
 // Update weights manually for a specific sport (or all sports if sportId is omitted)
 export function updateWeightsManually(state, newWeightsInput, sportId = null) {
-  const normalized = normalizeWeights(newWeightsInput);
   if (!state.model.weightsBySport) state.model.weightsBySport = {};
+  let normalized;
 
   if (sportId && ALLOWED_SPORTS[sportId]) {
+    normalized = normalizeWeights(newWeightsInput, sportId);
     state.model.weightsBySport[sportId] = normalized;
   } else {
     for (const sId of ALLOWED_SPORT_IDS) {
-      state.model.weightsBySport[sId] = { ...normalized };
+      state.model.weightsBySport[sId] = normalizeWeights(newWeightsInput, sId);
     }
+    normalized = normalizeWeights(newWeightsInput, null);
   }
 
   state.model.weights = computeAverageWeights(state.model.weightsBySport);

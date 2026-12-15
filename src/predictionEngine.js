@@ -198,27 +198,84 @@ export function predictMatch(match, model) {
       ? `傷兵回報：客隊缺陣 ${awayOutCount} 人 / 主隊缺陣 ${homeOutCount} 人${predictorHome ? `，ESPN 陣容模型主勝 ${Math.round(predictorHome * 100)}%` : ''}`
       : `主力核心陣容健康度穩定，主客戰力領袖評分偏向${playerHomeProb >= playerAwayProb ? match.home.nameZh : match.away.nameZh}`;
 
+  // --- FACTOR 6 (Basketball-Only): 球隊近期三分命中率 (Team Recent 3-Point Shooting) ---
+  const isBasketball = match.sportId === 'basketball';
+  const threePtSubs = isBasketball ? getActiveSubItems(subItems, 'three_point_shooting') : [];
+  const has3pPctSub = threePtSubs.length === 0 || threePtSubs.some((s) => s.id === 'nba_recent_3p_pct');
+  const has3pVolSub = threePtSubs.some((s) => s.id === 'nba_recent_3pm_volume');
+
+  let threePtHomeProb = intlHome;
+  let threePtAwayProb = intlAway;
+  let threePtNote = '';
+  let threePtOverBoost = 0;
+
+  if (isBasketball) {
+    const h3 = match.home.threePoint || null;
+    const a3 = match.away.threePoint || null;
+    const home3pPct = h3?.pct ?? 36.0;
+    const away3pPct = a3?.pct ?? 36.0;
+    const home3pm = h3?.avgMade ?? 13.0;
+    const away3pm = a3?.avgMade ?? 13.0;
+
+    // Independent 3-point shooting signal centered on 0.51 (slight home shooting edge):
+    // 1% 3P% advantage ≈ +2.0% win-prob tilt; 1 extra 3PM/game ≈ +0.9% tilt (clamped realistically to [22%, 78%])
+    const pctEdge = has3pPctSub ? ((home3pPct - away3pPct) / 100) * 2.0 : 0;
+    const volEdge = has3pVolSub ? (home3pm - away3pm) * 0.009 : 0;
+    const threePtEdge = clamp(pctEdge + volEdge, -0.28, 0.28);
+
+    threePtHomeProb = clamp(0.51 + threePtEdge, 0.22, 0.78);
+    threePtAwayProb = clamp(1 - threePtHomeProb, 0.22, 0.78);
+
+    // Hot shooting from both teams slightly increases expected total points (over probability)
+    const avgCombined3p = (home3pPct + away3pPct) / 2;
+    threePtOverBoost = clamp((avgCombined3p - 36.0) * 0.0055, -0.04, 0.04);
+
+    if (h3 && a3) {
+      const leadTeam = threePtEdge >= 0 ? match.home.nameZh : match.away.nameZh;
+      const edgeNote =
+        Math.abs(home3pPct - away3pPct) < 0.3 && Math.abs(home3pm - away3pm) < 0.5
+          ? '雙方近期外線手感相近'
+          : `外線火力偏向${leadTeam}`;
+      threePtNote = `近${Math.min(h3.games, a3.games)}場三分命中率：主隊 ${h3.pct}% (場均${h3.avgMade}記) vs 客隊 ${a3.pct}% (場均${a3.avgMade}記)，${edgeNote}`;
+    } else {
+      threePtNote = '尚待 NBA 近期實戰三分球樣本同步，暫以聯盟均值 36.0% 基準評估';
+    }
+  }
+
   // --- WEIGHTED ENSEMBLE AGGREGATION ---
+  const wThreePtRaw = isBasketball ? Number(weights.three_point_shooting ?? 14.0) : 0;
   const totalWeight =
     (weights.historical_data || 0) +
     (weights.line_movement || 0) +
     (weights.money_flow || 0) +
     (weights.external_odds || 0) +
-    (weights.player_analysis || 0) || 100;
+    (weights.player_analysis || 0) +
+    wThreePtRaw || 100;
 
   const wHist = (weights.historical_data || 20) / totalWeight;
   const wLine = (weights.line_movement || 20) / totalWeight;
   const wFlow = (weights.money_flow || 20) / totalWeight;
   const wExt = (weights.external_odds || 20) / totalWeight;
   const wPlayer = (weights.player_analysis || 20) / totalWeight;
+  const wThreePt = wThreePtRaw / totalWeight;
 
   const finalHomeProb = clamp(
-    wHist * histHomeProb + wLine * lineHomeProb + wFlow * flowHomeProb + wExt * extHomeProb + wPlayer * playerHomeProb,
+    wHist * histHomeProb +
+      wLine * lineHomeProb +
+      wFlow * flowHomeProb +
+      wExt * extHomeProb +
+      wPlayer * playerHomeProb +
+      wThreePt * threePtHomeProb,
     0.08,
     0.91
   );
   const finalAwayProb = clamp(
-    wHist * histAwayProb + wLine * lineAwayProb + wFlow * flowAwayProb + wExt * extAwayProb + wPlayer * playerAwayProb,
+    wHist * histAwayProb +
+      wLine * lineAwayProb +
+      wFlow * flowAwayProb +
+      wExt * extAwayProb +
+      wPlayer * playerAwayProb +
+      wThreePt * threePtAwayProb,
     0.08,
     0.91
   );
@@ -253,7 +310,7 @@ export function predictMatch(match, model) {
   const [baseOverProb] = calcTwoWayVigFree(match.tsl.total.over, match.tsl.total.under);
   const totalShift = (match.tsl.total.line ?? 0) - (match.tsl.total.openLine ?? match.tsl.total.line ?? 0);
   const overProb = clamp(
-    baseOverProb + totalShift * 0.018 + (((seed >> 6) % 11) - 5) * 0.008,
+    baseOverProb + totalShift * 0.018 + threePtOverBoost + (((seed >> 6) % 11) - 5) * 0.008,
     0.18,
     0.82
   );
@@ -419,6 +476,21 @@ export function predictMatch(match, model) {
       note: playerNote,
     },
   ];
+
+  if (isBasketball) {
+    factors.push({
+      id: 'three_point_shooting',
+      nameZh: FACTOR_META.three_point_shooting.nameZh,
+      weight: weights.three_point_shooting ?? 14.0,
+      homeProb: +(threePtHomeProb * 100).toFixed(1),
+      awayProb: +(threePtAwayProb * 100).toFixed(1),
+      lean: threePtHomeProb >= threePtAwayProb ? 'home' : 'away',
+      activeSubCount: threePtSubs.length,
+      home3pPct: match.home.threePoint?.pct ?? null,
+      away3pPct: match.away.threePoint?.pct ?? null,
+      note: threePtNote,
+    });
+  }
 
   // Factor agreement consensus count
   const consensusSide = normHome >= normAway ? 'home' : 'away';

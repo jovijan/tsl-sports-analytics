@@ -1,5 +1,10 @@
 const SPORT_ORDER = ['basketball', 'soccer', 'baseball', 'tennis', 'ice_hockey'];
 const FACTOR_ORDER = ['historical_data', 'line_movement', 'money_flow', 'external_odds', 'player_analysis'];
+const ALL_FACTOR_ORDER = [...FACTOR_ORDER, 'three_point_shooting'];
+
+function getFactorOrderForSport(sportId) {
+  return sportId === 'basketball' ? ALL_FACTOR_ORDER : FACTOR_ORDER;
+}
 
 const appState = {
   data: null,
@@ -173,8 +178,9 @@ function renderKpiStrip() {
   const activeWeights = isSingleSportSelected
     ? getSportWeightsFromModel(model, appState.selectedSport)
     : model.weights;
-  const topFactorId = FACTOR_ORDER.reduce((best, id) =>
-    activeWeights[id] > activeWeights[best] ? id : best
+  const kpiFactorIds = getFactorOrderForSport(isSingleSportSelected ? appState.selectedSport : null);
+  const topFactorId = kpiFactorIds.reduce((best, id) =>
+    (activeWeights[id] ?? 0) > (activeWeights[best] ?? 0) ? id : best
   );
   const topFactor = appState.data.factorMeta[topFactorId];
   const sportEpochInfo = isSingleSportSelected ? model.sportEpochs?.[appState.selectedSport] : null;
@@ -483,11 +489,11 @@ function renderMatchList() {
               <span class="mono">@${rec.odds.toFixed(2)}</span>
               <span class="mono">勝率 ${rec.winProb}%</span>
               <span class="mono ${rec.ev >= 0 ? 'ev-pos' : 'ev-neg'}">EV ${rec.ev >= 0 ? '+' : ''}${rec.ev}%</span>
-              <span style="color:var(--ink-muted);font-size:0.78rem">(${pred.consensusCount}/5 因子同向)</span>
+              <span style="color:var(--ink-muted);font-size:0.78rem">(${pred.consensusCount}/${pred.factors.length} 因子同向)</span>
             </div>
             <div class="match-ai-actions">
               <button class="btn btn-sm" data-open-override="${esc(m.id)}">校準賠率</button>
-              <button class="btn btn-sm" data-toggle-detail="${esc(m.id)}">${isExpanded ? '收合分析 ▲' : '五大因子與傷兵 ▼'}</button>
+              <button class="btn btn-sm" data-toggle-detail="${esc(m.id)}">${isExpanded ? '收合分析 ▲' : `${pred.factors.length}項因子與傷兵 ▼`}</button>
             </div>
           </div>
 
@@ -563,7 +569,7 @@ function renderMatchDetailInner(m) {
   return `
     <div class="details-grid">
       <div>
-        <h4 class="detail-subtitle">五大預測權重因子拆解（${esc(m.sportZh)}專屬權重 · 每日 00:00 獨立調整）</h4>
+        <h4 class="detail-subtitle">${pred.factors.length} 項預測權重因子拆解（${esc(m.sportZh)}專屬權重 · 每日 00:00 獨立調整）</h4>
         <div class="factor-rows">
           ${pred.factors
             .map(
@@ -1081,14 +1087,27 @@ function renderYesterdayTab() {
         }
       </div>`
     : factorList
+        .filter((f) => selFSport !== 'all' || !factorMeta[f.id]?.sportsOnly || (f.total || 0) > 0)
         .map((f) => {
           const meta = factorMeta[f.id];
-          const weightLabel = selFSport !== 'all' ? `${allowedSports[selFSport].nameZh}現權重` : '五球種均權重';
+          const isBasketballOnly = Boolean(meta?.sportsOnly?.includes('basketball'));
+          const wVal =
+            selFSport !== 'all'
+              ? factorWeights[f.id]
+              : isBasketballOnly
+                ? getSportWeightsFromModel(model, 'basketball')[f.id]
+                : factorWeights[f.id];
+          const weightLabel =
+            selFSport !== 'all'
+              ? `${allowedSports[selFSport].nameZh}現權重`
+              : isBasketballOnly
+                ? '籃球專屬權重'
+                : '五球種均權重';
           const accVal = f.accuracy ?? 0;
           return `
             <div class="bar-row">
               <div class="bar-head">
-                <span>${esc(f.nameZh)} <span class="mono" style="color:var(--ink-muted);font-weight:500">(${weightLabel} ${factorWeights[f.id]}%)</span></span>
+                <span>${esc(f.nameZh)} <span class="mono" style="color:var(--ink-muted);font-weight:500">(${weightLabel} ${wVal ?? '--'}%)</span></span>
                 <span class="mono">${f.total > 0 ? `${accVal}% (${f.hits}/${f.total})` : '-- (0/0)'}</span>
               </div>
               <div class="bar-track">
@@ -1182,7 +1201,7 @@ function renderModelTab() {
     }
   }
 
-  // 5-Sport Independent Weights Matrix Overview
+  // 5-Sport Independent Weights Matrix Overview (includes Basketball-specific 3P% column)
   const matrixEl = document.getElementById('sport-weights-matrix');
   if (matrixEl) {
     matrixEl.innerHTML = `
@@ -1190,7 +1209,11 @@ function renderModelTab() {
         <thead>
           <tr>
             <th>運動項目</th>
-            ${FACTOR_ORDER.map((fId) => `<th style="color:${factorMeta[fId].color}">${esc(factorMeta[fId].nameZh)}</th>`).join('')}
+            ${ALL_FACTOR_ORDER.map((fId) => {
+              const fm = factorMeta[fId];
+              const badge = fm?.sportsOnly ? '<div style="font-size:0.65rem;font-weight:600;opacity:0.8">籃球專屬</div>' : '';
+              return `<th style="color:${fm?.color || 'var(--ink-primary)'}">${esc(fm?.nameZh || fId)}${badge}</th>`;
+            }).join('')}
             <th>球種版本</th>
             <th>最近調參日</th>
             <th>操作</th>
@@ -1202,16 +1225,20 @@ function renderModelTab() {
             const w = getSportWeightsFromModel(model, sId);
             const ep = model.sportEpochs?.[sId];
             const isSel = sId === activeSportId;
-            const maxF = FACTOR_ORDER.reduce((best, id) => (w[id] > w[best] ? id : best));
+            const sportFactors = getFactorOrderForSport(sId);
+            const maxF = sportFactors.reduce((best, id) => ((w[id] ?? 0) > (w[best] ?? 0) ? id : best));
             return `
               <tr class="sport-matrix-row ${isSel ? 'is-selected' : ''}" data-select-model-sport="${sId}">
                 <td><strong>${esc(sp.nameZh)}</strong> <span style="font-size:0.72rem;color:var(--ink-muted)">${esc(sp.leagues.slice(0, 2).join('/'))}</span></td>
-                ${FACTOR_ORDER.map((fId) => {
+                ${ALL_FACTOR_ORDER.map((fId) => {
+                  if (!sportFactors.includes(fId)) {
+                    return `<td class="mono" style="color:var(--ink-muted)">—</td>`;
+                  }
                   const isMax = fId === maxF;
-                  return `<td class="mono" style="${isMax ? `font-weight:800;color:${factorMeta[fId].color}` : ''}">${Number(w[fId]).toFixed(1)}%</td>`;
+                  return `<td class="mono" style="${isMax ? `font-weight:800;color:${factorMeta[fId]?.color}` : ''}">${Number(w[fId] ?? 0).toFixed(1)}%</td>`;
                 }).join('')}
-                <td class="mono">Epoch #${ep?.epoch ?? 1}</td>
-                <td class="mono" style="font-size:0.76rem;color:var(--ink-secondary)">${esc(ep?.lastAdjustedDate || '休賽維持')}</td>
+                <td class="mono">Epoch #${ep?.epoch ?? 0}</td>
+                <td class="mono" style="font-size:0.76rem;color:var(--ink-secondary)">${esc(ep?.lastAdjustedDate || '預設基準')}</td>
                 <td><button type="button" class="btn btn-sm ${isSel ? 'btn-primary' : ''}" data-select-model-sport="${sId}">${isSel ? '編輯中' : '檢視/微調'}</button></td>
               </tr>
             `;
@@ -1237,7 +1264,7 @@ function renderModelTab() {
       return `
         <button type="button" class="sub-sport-pill ${sId === activeSportId ? 'active' : ''}" data-model-sport-pill="${sId}">
           <span>${esc(sp.nameZh)}</span>
-          <span class="mono" style="opacity:0.85;font-size:0.7rem">#${ep?.epoch ?? 1}</span>
+          <span class="mono" style="opacity:0.85;font-size:0.7rem">#${ep?.epoch ?? 0}</span>
         </button>
       `;
     }).join('');
@@ -1249,10 +1276,13 @@ function renderModelTab() {
     });
   }
 
+  const activeFactorOrder = getFactorOrderForSport(activeSportId);
+  const factorCountZh = activeFactorOrder.length === 6 ? '六項' : '五大';
+
   // Update dynamic titles & button text for the selected sport
   const weightCardTitle = document.getElementById('model-weight-card-title');
   if (weightCardTitle) {
-    weightCardTitle.textContent = `${activeSportMeta.nameZh}專屬五大核心權重配置 (總和 100%)`;
+    weightCardTitle.textContent = `${activeSportMeta.nameZh}專屬${factorCountZh}核心權重配置 (總和 100%)`;
   }
   const weightCardSub = document.getElementById('model-weight-card-sub');
   if (weightCardSub) {
@@ -1267,18 +1297,22 @@ function renderModelTab() {
   const btnSave = document.getElementById('btn-save-weights');
   if (btnSave) btnSave.textContent = `套用「${activeSportMeta.nameZh}」權重並重算預測`;
 
-  // Weight sliders for the selected sport
+  // Weight sliders for the selected sport (6 sliders for basketball, 5 for other sports)
   const slidersEl = document.getElementById('weight-sliders');
-  slidersEl.innerHTML = FACTOR_ORDER.map((id) => {
+  const sliderMin = activeFactorOrder.length >= 6 ? 6 : 8;
+  slidersEl.innerHTML = activeFactorOrder.map((id) => {
     const meta = factorMeta[id];
-    const val = draftWeights[id] ?? activeSportWeights[id];
+    const val = draftWeights[id] ?? activeSportWeights[id] ?? meta?.defaultWeight ?? 14;
+    const exclusiveTag = meta?.sportsOnly
+      ? `<span class="badge badge-tier-B" style="margin-left:5px;font-size:0.64rem">籃球專屬</span>`
+      : '';
     return `
       <div class="weight-slider-row">
         <div>
-          <strong style="font-size:0.86rem;color:${meta.color}">${esc(meta.nameZh)}</strong>
-          <div style="font-size:0.7rem;color:var(--ink-muted)">${esc(activeSportMeta.nameZh)}目前 ${activeSportWeights[id]}%</div>
+          <strong style="font-size:0.86rem;color:${meta.color}">${esc(meta.nameZh)}</strong>${exclusiveTag}
+          <div style="font-size:0.7rem;color:var(--ink-muted)">${esc(activeSportMeta.nameZh)}目前 ${activeSportWeights[id] ?? val}%</div>
         </div>
-        <input type="range" min="8" max="36" step="0.5" value="${val}" data-weight-slider="${id}" />
+        <input type="range" min="${sliderMin}" max="36" step="0.5" value="${val}" data-weight-slider="${id}" />
         <span class="mono" id="slider-val-${id}" style="text-align:right;font-weight:700">${Number(val).toFixed(1)}%</span>
       </div>
     `;
@@ -1352,6 +1386,7 @@ function renderModelTab() {
             ${SPORT_ORDER.map((sId) => {
               const sa = entry.sportAdjustments[sId];
               if (!sa) return '';
+              const sportFactors = getFactorOrderForSport(sId);
               return `
                 <div class="audit-sport-card ${sa.adjusted ? '' : 'is-unchanged'}">
                   <div class="audit-sport-head">
@@ -1366,7 +1401,7 @@ function renderModelTab() {
                   ${
                     sa.adjusted
                       ? `<div class="delta-chips" style="margin-top:2px">
-                          ${FACTOR_ORDER.map((id) => {
+                          ${sportFactors.map((id) => {
                             const d = sa.weightDeltas?.[id] ?? 0;
                             const color = d > 0 ? 'var(--brand-emerald)' : d < 0 ? 'var(--brand-crimson)' : 'var(--ink-muted)';
                             return `<span class="delta-chip" style="color:${color}">${esc(factorMeta[id].shortZh)} ${d > 0 ? '+' : ''}${d}%</span>`;
@@ -1414,7 +1449,8 @@ function renderModelTab() {
 function updateWeightSumIndicator() {
   const activeSportId = appState.selectedModelSport || 'basketball';
   const draft = appState.draftWeightsBySport[activeSportId] || {};
-  const sum = FACTOR_ORDER.reduce((acc, id) => acc + Number(draft[id] || 0), 0);
+  const factorIds = getFactorOrderForSport(activeSportId);
+  const sum = factorIds.reduce((acc, id) => acc + Number(draft[id] || 0), 0);
   const el = document.getElementById('weight-sum-status');
   el.textContent = `目前拉桿總和：${sum.toFixed(1)}% (套用時自動正規化為 100%)`;
 }
@@ -1429,6 +1465,7 @@ function renderEvolutionChart(history, factorMeta, sportId, sportZh) {
     return;
   }
 
+  const sportFactors = getFactorOrderForSport(sportId);
   const W = 540;
   const H = 210;
   const padL = 36;
@@ -1439,9 +1476,9 @@ function renderEvolutionChart(history, factorMeta, sportId, sportZh) {
   const plotH = H - padT - padB;
 
   const xPos = (i) => padL + (i / (history.length - 1)) * plotW;
-  const yWeight = (w) => padT + plotH - ((Math.min(36, Math.max(10, w)) - 10) / 26) * plotH;
+  const yWeight = (w) => padT + plotH - ((Math.min(36, Math.max(6, w)) - 6) / 30) * plotH;
 
-  const yTicks = [12, 18, 24, 30];
+  const yTicks = [10, 16, 22, 28, 34];
   const gridLines = yTicks
     .map(
       (t) => `
@@ -1451,11 +1488,11 @@ function renderEvolutionChart(history, factorMeta, sportId, sportZh) {
     )
     .join('');
 
-  const paths = FACTOR_ORDER.map((id) => {
+  const paths = sportFactors.map((id) => {
     const pts = history
       .map((h, i) => {
         const wObj = h.weightsBySportAfter?.[sportId] || h.weightsAfter || {};
-        return `${xPos(i).toFixed(1)},${yWeight(wObj[id] ?? 20).toFixed(1)}`;
+        return `${xPos(i).toFixed(1)},${yWeight(wObj[id] ?? factorMeta[id]?.defaultWeight ?? 16).toFixed(1)}`;
       })
       .join(' ');
     return `<polyline fill="none" stroke="${factorMeta[id].color}" stroke-width="2.2" points="${pts}" />`;
@@ -1481,7 +1518,7 @@ function renderEvolutionChart(history, factorMeta, sportId, sportZh) {
       ${xLabels}
     </svg>
     <div class="chart-legend">
-      ${FACTOR_ORDER.map(
+      ${sportFactors.map(
         (id) => `<span class="legend-item"><span class="legend-swatch" style="background:${factorMeta[id].color}"></span>${esc(factorMeta[id].nameZh)}</span>`
       ).join('')}
       <span class="legend-item" style="color:var(--brand-emerald);font-weight:700">上方數字＝${esc(sportZh)}當日準確率%</span>
@@ -1740,7 +1777,7 @@ function bindGlobalEvents() {
       });
       appState.draftWeightsBySport[sId] = { ...res.weights };
       await loadOverview();
-      showToast(`已套用「${sportZh}」專屬五大因子權重並重算預測`);
+      showToast(`已套用「${sportZh}」專屬權重並重算預測`);
     } catch (err) {
       showToast(`套用權重失敗：${err.message}`);
     }
