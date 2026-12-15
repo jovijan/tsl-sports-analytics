@@ -44,8 +44,8 @@ export function normalizeWeights(rawWeights, sportId = null) {
   return normalized;
 }
 
-// Snapshot actual pre-match predictions & live bookmaker odds before tip-off,
-// so daily 00:00 settlement evaluates real historical predictions instead of re-predicting after the fact.
+// Snapshot actual pre-match predictions & live bookmaker odds strictly BEFORE tip-off,
+// so finished-match verification & daily 00:00 settlement evaluate exact pre-match picks.
 export function archivePreMatchPredictions(state) {
   if (!state.predictionArchive || typeof state.predictionArchive !== 'object') {
     state.predictionArchive = {};
@@ -55,9 +55,15 @@ export function archivePreMatchPredictions(state) {
 
   for (const m of state.matches || []) {
     if (!m.prediction) continue;
+    const startMs = new Date(m.startTime || 0).getTime();
+    // STRICT PRE-MATCH LOCK: never create or overwrite an archive entry once a match has started or passed scheduled tip-off
+    if (m.status !== 'pre' || (startMs > 0 && startMs <= nowMs)) continue;
+
     const existing = state.predictionArchive[m.id];
-    // Lock snapshot once a match has started (never overwrite pre-match odds/prediction after tip-off)
-    if (m.status !== 'pre' && existing) continue;
+    const currentPickText = `${m.prediction.recommended.market} · ${m.prediction.recommended.shortLabel}`;
+    const initialPick = existing?.initialPick || currentPickText;
+    const initialOdds = existing?.initialOdds ?? m.prediction.recommended.odds;
+    const firstArchivedAt = existing?.firstArchivedAt || nowTaipei;
 
     state.predictionArchive[m.id] = {
       matchId: m.id,
@@ -66,8 +72,11 @@ export function archivePreMatchPredictions(state) {
       eventCode: m.eventCode,
       startTime: m.startTime,
       oddsSource: m.oddsSource,
+      firstArchivedAt,
       archivedAt: nowTaipei,
       archivedAtMs: nowMs,
+      initialPick,
+      initialOdds,
       tsl: JSON.parse(JSON.stringify(m.tsl)),
       international: JSON.parse(JSON.stringify(m.international)),
       prediction: {
@@ -97,6 +106,48 @@ export function archivePreMatchPredictions(state) {
       delete state.predictionArchive[id];
     }
   }
+}
+
+// Restore missing pre-match snapshots backed up by the client browser (survives Render free-tier restarts/redeploys!)
+export function restorePreMatchArchive(state, clientEntries = {}) {
+  if (!clientEntries || typeof clientEntries !== 'object') return 0;
+  if (!state.predictionArchive || typeof state.predictionArchive !== 'object') {
+    state.predictionArchive = {};
+  }
+  const nowMs = Date.now();
+  let restoredCount = 0;
+
+  for (const [matchId, entry] of Object.entries(clientEntries)) {
+    if (!matchId || state.predictionArchive[matchId]) continue; // Never overwrite existing server archive
+    if (!entry || typeof entry !== 'object') continue;
+    if (!entry.prediction?.recommended || !entry.tsl?.moneyline) continue;
+    const refMs = Number(entry.archivedAtMs) || new Date(entry.startTime || 0).getTime();
+    if (!refMs || nowMs - refMs > ARCHIVE_RETENTION_MS) continue;
+    // Validate that the snapshot was actually captured before scheduled tip-off
+    const startMs = new Date(entry.startTime || 0).getTime();
+    if (startMs > 0 && Number(entry.archivedAtMs) > startMs + 5 * 60 * 1000) continue;
+
+    state.predictionArchive[matchId] = {
+      matchId,
+      espnId: entry.espnId || null,
+      sportId: entry.sportId || null,
+      eventCode: entry.eventCode || null,
+      startTime: entry.startTime || null,
+      oddsSource: entry.oddsSource || null,
+      firstArchivedAt: entry.firstArchivedAt || entry.archivedAt || null,
+      archivedAt: entry.archivedAt || null,
+      archivedAtMs: Number(entry.archivedAtMs) || nowMs,
+      initialPick: entry.initialPick || null,
+      initialOdds: entry.initialOdds ?? null,
+      restoredFromClient: true,
+      tsl: entry.tsl,
+      international: entry.international || null,
+      prediction: entry.prediction,
+    };
+    restoredCount += 1;
+  }
+
+  return restoredCount;
 }
 
 // Evaluate a single completed match against archived pre-match prediction (or baseline evaluation)
@@ -155,9 +206,10 @@ function evaluateCompletedMatch(m, state) {
         : f.lean === m.actualOutcome,
   }));
 
+  const currentPickText = `${rec.market} · ${rec.shortLabel}`;
   const settledMatch = {
     id: m.id,
-    eventCode: m.eventCode,
+    eventCode: archived?.eventCode || m.eventCode,
     sportId: m.sportId,
     sportZh: m.sportZh,
     leagueZh: m.leagueZh,
@@ -170,7 +222,10 @@ function evaluateCompletedMatch(m, state) {
     home: m.home,
     actualOutcome: m.actualOutcome,
     finalScoreText: m.finalScoreText || `${m.away.score} : ${m.home.score}`,
-    predictedPick: `${rec.market} · ${rec.shortLabel}`,
+    predictedPick: currentPickText,
+    initialPick:
+      archived?.initialPick && archived.initialPick !== currentPickText ? archived.initialPick : null,
+    archivedAt: archived?.archivedAt || null,
     predictedOdds: rec.odds,
     predictedProb: rec.winProb,
     confidenceTier: pred.confidenceTier,

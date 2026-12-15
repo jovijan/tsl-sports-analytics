@@ -69,8 +69,116 @@ async function apiFetch(url, options = {}) {
   return json;
 }
 
+const LOCAL_ARCHIVE_KEY = 'tsl_prematch_archive_v1';
+const LOCAL_ARCHIVE_RETENTION_MS = 7 * 86400000;
+let archiveRestoreAttemptedKey = '';
+
+function readLocalPreMatchArchive() {
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ARCHIVE_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeLocalPreMatchArchive(archive) {
+  try {
+    window.localStorage.setItem(LOCAL_ARCHIVE_KEY, JSON.stringify(archive));
+  } catch {
+    // Ignore storage quota errors
+  }
+}
+
+async function syncLocalPreMatchArchive(data) {
+  const archive = readLocalPreMatchArchive();
+  const nowMs = Date.now();
+  const nowTaipei = data.scheduler?.taipeiNow || new Date().toLocaleString('zh-TW', { hour12: false });
+  let localChanged = false;
+
+  // 1. Back up every pre-match prediction locally (strictly locked before tip-off)
+  for (const m of data.matches || []) {
+    if (!m.prediction || m.status !== 'pre') continue;
+    const startMs = new Date(m.startTime || 0).getTime();
+    if (startMs > 0 && startMs <= nowMs) continue;
+
+    const existing = archive[m.id];
+    const currentPickText = `${m.prediction.recommended.market} · ${m.prediction.recommended.shortLabel}`;
+    archive[m.id] = {
+      matchId: m.id,
+      espnId: m.espnId,
+      sportId: m.sportId,
+      eventCode: m.eventCode,
+      startTime: m.startTime,
+      oddsSource: m.oddsSource,
+      firstArchivedAt: existing?.firstArchivedAt || nowTaipei,
+      archivedAt: nowTaipei,
+      archivedAtMs: nowMs,
+      initialPick: existing?.initialPick || currentPickText,
+      initialOdds: existing?.initialOdds ?? m.prediction.recommended.odds,
+      tsl: m.tsl,
+      international: m.international,
+      prediction: {
+        weightSportId: m.prediction.weightSportId,
+        usedWeights: { ...m.prediction.usedWeights },
+        probabilities: { ...m.prediction.probabilities },
+        predictedWinner: m.prediction.predictedWinner,
+        recommended: { ...m.prediction.recommended },
+        confidenceTier: m.prediction.confidenceTier,
+        tierCode: m.prediction.tierCode,
+        factors: (m.prediction.factors || []).map((f) => ({
+          id: f.id,
+          nameZh: f.nameZh,
+          weight: f.weight,
+          homeProb: f.homeProb,
+          awayProb: f.awayProb,
+          lean: f.lean,
+        })),
+      },
+    };
+    localChanged = true;
+  }
+
+  // Prune entries older than 7 days
+  for (const [id, entry] of Object.entries(archive)) {
+    const refMs = Number(entry?.archivedAtMs) || new Date(entry?.startTime || 0).getTime();
+    if (!refMs || nowMs - refMs > LOCAL_ARCHIVE_RETENTION_MS) {
+      delete archive[id];
+      localChanged = true;
+    }
+  }
+  if (localChanged) writeLocalPreMatchArchive(archive);
+
+  // 2. If server lost ephemeral archive (e.g. Render restart/redeploy), restore missing pre-match snapshots
+  const serverIdSet = new Set(data.archivedPredictionIds || []);
+  const missingEntries = {};
+  const missingIds = [];
+  for (const [id, entry] of Object.entries(archive)) {
+    if (!serverIdSet.has(id)) {
+      missingEntries[id] = entry;
+      missingIds.push(id);
+    }
+  }
+  if (missingIds.length === 0) return false;
+
+  const restoreKey = missingIds.sort().join(',');
+  if (restoreKey === archiveRestoreAttemptedKey) return false;
+  archiveRestoreAttemptedKey = restoreKey;
+
+  try {
+    const res = await apiFetch('/api/archive/restore', {
+      method: 'POST',
+      body: JSON.stringify({ entries: missingEntries }),
+    });
+    return (res?.restoredCount || 0) > 0;
+  } catch {
+    return false;
+  }
+}
+
 // --- Fetch & Render All ---
-async function loadOverview() {
+async function loadOverview(allowArchiveRestore = true) {
   try {
     const data = await apiFetch('/api/overview');
     appState.data = data;
@@ -80,6 +188,12 @@ async function loadOverview() {
     syncSlipWithFreshMatches();
     renderAll();
     recalcSlip();
+    if (allowArchiveRestore) {
+      const restored = await syncLocalPreMatchArchive(data);
+      if (restored) {
+        await loadOverview(false);
+      }
+    }
   } catch (err) {
     console.error('Failed to load overview:', err);
     showToast(`讀取資料失敗：${err.message}`);
@@ -1140,10 +1254,14 @@ function renderYesterdayTab() {
       const bucketBadge = isToday
         ? `<span class="badge badge-single">今日已結束</span>`
         : `<span class="badge badge-parlay">昨日</span>`;
+      const archivedStamp = m.archivedAt ? ` (${String(m.archivedAt).slice(5, 16)})` : '';
+      const initialNote = m.initialPick
+        ? `<br/><span style="font-size:0.68rem;color:var(--ink-muted)">開盤初推：${esc(m.initialPick)}</span>`
+        : '';
       const srcTag =
         m.predictionSource === 'actual_prematch'
-          ? `<br/><span style="font-size:0.7rem;color:var(--brand-emerald)">● 賽前封存預測</span>`
-          : '';
+          ? `<br/><span style="font-size:0.7rem;color:var(--brand-emerald)" title="開賽前已自動鎖定封存，與開賽前顯示的推薦完全一致">✓ 賽前真實封存${esc(archivedStamp)}</span>${initialNote}`
+          : `<br/><span style="font-size:0.7rem;color:var(--brand-amber)" title="此場次開賽前尚未留存封存紀錄（例如 Render 免費方案重啟／重新部署清空暫存，或系統首次啟動前已完賽），故以賽後基準回溯估算，可能與開賽前盤口推薦略有差異">⚠ 無賽前存檔（賽後回溯估算）</span>`;
       return `
       <tr>
         <td>

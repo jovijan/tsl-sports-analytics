@@ -13,6 +13,7 @@ import { calculateTslParlay } from './predictionEngine.js';
 import {
   recomputeAllPredictions,
   resetAllModelWeightsToDefault,
+  restorePreMatchArchive,
   runDailyMidnightCycle,
   settleYesterdayResults,
   syncLiveDataAndPredictions,
@@ -25,7 +26,7 @@ const PUBLIC_DIR = path.resolve(__dirname, '../public');
 const PORT = process.env.PORT || 3000;
 
 const app = express();
-app.use(express.json({ limit: '1mb' }));
+app.use(express.json({ limit: '2mb' }));
 app.use(express.static(PUBLIC_DIR));
 
 let state = loadState();
@@ -64,6 +65,7 @@ app.get('/health', (req, res) => {
 
 // GET /api/overview — Full state payload for the UI
 app.get('/api/overview', (req, res) => {
+  const archivedIds = Object.keys(state.predictionArchive || {});
   res.json({
     todayDate: state.todayDate || getTaipeiDateString(0),
     yesterdayDate: state.yesterdayDate || getTaipeiDateString(-1),
@@ -74,13 +76,37 @@ app.get('/api/overview', (req, res) => {
     scheduler: getNextMidnightTaipeiInfo(),
     syncStatus: state.syncStatus,
     isSyncing,
-    archivedPredictionsCount: Object.keys(state.predictionArchive || {}).length,
+    archivedPredictionsCount: archivedIds.length,
+    archivedPredictionIds: archivedIds,
     matches: state.matches || [],
     aiParlays: state.aiParlays || [],
     yesterday: state.yesterday,
     model: state.model,
     oddsAlerts: state.oddsAlerts || [],
   });
+});
+
+// POST /api/archive/restore — Restore missing pre-match snapshots backed up in client localStorage (survives Render restarts)
+app.post('/api/archive/restore', async (req, res) => {
+  try {
+    const entries = req.body?.entries;
+    if (!entries || typeof entries !== 'object') {
+      return res.json({ ok: true, restoredCount: 0 });
+    }
+    const restoredCount = restorePreMatchArchive(state, entries);
+    if (restoredCount > 0) {
+      await settleYesterdayResults(state);
+      saveState(state);
+    }
+    res.json({
+      ok: true,
+      restoredCount,
+      archivedPredictionsCount: Object.keys(state.predictionArchive || {}).length,
+    });
+  } catch (err) {
+    console.error('[API /api/archive/restore] Error:', err);
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // POST /api/sync — Force immediate live odds & prediction update

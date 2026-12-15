@@ -25,7 +25,7 @@ export function predictMatch(match, model) {
     getDefaultWeightsForSport(match.sportId);
   const subItems = model.subItems || [];
   const threeWay = Boolean(match.tslMeta?.threeWay);
-  const seed = stableHash(match.id + match.eventCode);
+  const seed = stableHash(match.id);
 
   const intlHome = match.international?.trueProb?.home ?? 0.5;
   const intlAway = match.international?.trueProb?.away ?? 0.5;
