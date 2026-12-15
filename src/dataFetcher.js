@@ -373,9 +373,12 @@ async function fetchKambiNhlOdds() {
 function applyKambiNhlOddsToMatch(match, kambiItem, hasManualOverride = false) {
   if (!kambiItem || hasManualOverride) return;
 
+  const hadLiveBefore = Boolean(match.hasLiveBookmakerOdds);
   const prevCloseHomeProb = match.international.trueProb?.home ?? 0.4;
   const prevOpenHomeProb = match.international.openTrueProb?.home ?? prevCloseHomeProb;
-  const realHomeProbMove = Math.min(0.06, Math.max(-0.06, prevCloseHomeProb - prevOpenHomeProb));
+  const realHomeProbMove = hadLiveBefore
+    ? Math.min(0.06, Math.max(-0.06, prevCloseHomeProb - prevOpenHomeProb))
+    : 0;
 
   match.oddsSource = 'Unibet (Kambi)';
   match.hasLiveBookmakerOdds = true;
@@ -1546,21 +1549,38 @@ export async function fetchCompletedMatchesYesterdayAndToday() {
       const awayRec = parseRecordWinPct(away.records, feed.sportId);
       const oddsBundle = extractEspnOdds(comp, feed.sportId, homeRec, awayRec, idKey);
 
-      // For 3-way NHL Regular Time (60 min), games decided in OT/SO ended in a regulation draw!
+      // For 3-way NHL Regular Time (60 min) markets (Moneyline, Puck Line, Total Goals):
+      // games decided in OT/SO ended tied at the end of Period 3 (exclude OT/SO goals from 60-min score & total!)
       const shortDetail = ev.status?.type?.shortDetail || '';
       const isNhlOtOrSo =
         feed.sportId === 'ice_hockey' &&
         (/OT|SO/i.test(shortDetail) || (home.linescores?.length || 0) > 3);
+
+      let settledAwayScore = awayScore;
+      let settledHomeScore = homeScore;
+      if (isNhlOtOrSo) {
+        const awayRegPeriods = (away.linescores || []).slice(0, 3);
+        const homeRegPeriods = (home.linescores || []).slice(0, 3);
+        if (awayRegPeriods.length === 3 && homeRegPeriods.length === 3) {
+          settledAwayScore = awayRegPeriods.reduce((acc, p) => acc + (Number(p?.value) || 0), 0);
+          settledHomeScore = homeRegPeriods.reduce((acc, p) => acc + (Number(p?.value) || 0), 0);
+        } else {
+          const tiedReg = Math.min(awayScore, homeScore);
+          settledAwayScore = tiedReg;
+          settledHomeScore = tiedReg;
+        }
+      }
+
       const actualOutcome = isNhlOtOrSo
         ? 'draw'
-        : homeScore > awayScore
+        : settledHomeScore > settledAwayScore
           ? 'home'
-          : awayScore > homeScore
+          : settledAwayScore > settledHomeScore
             ? 'away'
             : 'draw';
 
       const finalScoreText = isNhlOtOrSo
-        ? `${awayScore} : ${homeScore} (${/SO/i.test(shortDetail) ? '點球/法定和' : '延長/法定和'})`
+        ? `${settledAwayScore} : ${settledHomeScore} (法定60分 / ${/SO/i.test(shortDetail) ? 'SO' : 'OT'} ${awayScore}:${homeScore})`
         : `${awayScore} : ${homeScore}`;
 
       const item = {
@@ -1578,7 +1598,8 @@ export async function fetchCompletedMatchesYesterdayAndToday() {
         away: {
           nameEn: away.team?.displayName || 'Away',
           nameZh: toZhTeam(away.team?.displayName || 'Away'),
-          score: awayScore,
+          score: settledAwayScore,
+          finalInclOtScore: awayScore,
           record: awayRec.text,
           winPct: +awayRec.overall.toFixed(3),
           splitWinPct: +awayRec.away.toFixed(3),
@@ -1586,14 +1607,15 @@ export async function fetchCompletedMatchesYesterdayAndToday() {
         home: {
           nameEn: home.team?.displayName || 'Home',
           nameZh: toZhTeam(home.team?.displayName || 'Home'),
-          score: homeScore,
+          score: settledHomeScore,
+          finalInclOtScore: homeScore,
           record: homeRec.text,
           winPct: +homeRec.overall.toFixed(3),
           splitWinPct: +homeRec.home.toFixed(3),
         },
         finalScoreText,
         actualOutcome,
-        totalScore: homeScore + awayScore,
+        totalScore: settledHomeScore + settledAwayScore,
         tsl: oddsBundle.tsl,
         international: oddsBundle.international,
       };

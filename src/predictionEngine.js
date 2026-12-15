@@ -279,7 +279,15 @@ export function predictMatch(match, model) {
     0.08,
     0.91
   );
-  const finalDrawProb = threeWay ? clamp(1 - finalHomeProb - finalAwayProb, 0.1, 0.42) : 0;
+  let finalDrawProb = 0;
+  if (threeWay) {
+    const baseDraw = clamp(1 - finalHomeProb - finalAwayProb, 0.1, 0.42);
+    // When our multi-factor model sees a tighter matchup than the bookmaker, draw probability gently rises (and vice versa)
+    const intlGap = Math.abs(intlHome - intlAway);
+    const modelGap = Math.abs(finalHomeProb - finalAwayProb);
+    const drawAdjust = clamp((intlGap - modelGap) * 0.22, -0.022, 0.022);
+    finalDrawProb = clamp(baseDraw + drawAdjust, 0.12, 0.40);
+  }
 
   // Normalize exact sum = 1.0
   const probSum = finalHomeProb + finalAwayProb + finalDrawProb;
@@ -309,18 +317,20 @@ export function predictMatch(match, model) {
 
   const [baseOverProb] = calcTwoWayVigFree(match.tsl.total.over, match.tsl.total.under);
   const totalShift = (match.tsl.total.line ?? 0) - (match.tsl.total.openLine ?? match.tsl.total.line ?? 0);
+  // Keep totals grounded in real bookmaker consensus + line move + real shooting boost (avoid synthetic ±4% hash noise)
   const overProb = clamp(
-    baseOverProb + totalShift * 0.018 + threePtOverBoost + (((seed >> 6) % 11) - 5) * 0.008,
+    baseOverProb + totalShift * 0.018 + threePtOverBoost + (((seed >> 6) % 5) - 2) * 0.003,
     0.18,
     0.82
   );
   const underProb = +(1 - overProb).toFixed(4);
 
-  // Evaluate Expected Value (EV%) on every Taiwan Sports Lottery market option
+  // Evaluate Expected Value (EV%) on every market option
   const evBoost = hasEvDiff ? 1.0 : 0.92;
+  const isNhl = match.sportId === 'ice_hockey';
   const candidates = [
     {
-      market: '不讓分',
+      market: isNhl ? '不讓分(60分)' : '不讓分',
       marketKey: 'moneyline',
       side: 'away',
       label: `客勝 (${match.away.nameZh})`,
@@ -329,7 +339,7 @@ export function predictMatch(match, model) {
       prob: normAway,
     },
     {
-      market: '不讓分',
+      market: isNhl ? '不讓分(60分)' : '不讓分',
       marketKey: 'moneyline',
       side: 'home',
       label: `主勝 (${match.home.nameZh})`,
@@ -338,7 +348,7 @@ export function predictMatch(match, model) {
       prob: normHome,
     },
     {
-      market: '讓分',
+      market: isNhl ? '讓分(60分)' : '讓分',
       marketKey: 'spread',
       side: 'away',
       label: `客讓分 ${match.tsl.spread.awayLine > 0 ? '+' : ''}${match.tsl.spread.awayLine} (${match.away.nameZh})`,
@@ -347,7 +357,7 @@ export function predictMatch(match, model) {
       prob: spreadAwayProb,
     },
     {
-      market: '讓分',
+      market: isNhl ? '讓分(60分)' : '讓分',
       marketKey: 'spread',
       side: 'home',
       label: `主讓分 ${match.tsl.spread.homeLine > 0 ? '+' : ''}${match.tsl.spread.homeLine} (${match.home.nameZh})`,
@@ -356,7 +366,7 @@ export function predictMatch(match, model) {
       prob: +spreadHomeProb.toFixed(4),
     },
     {
-      market: '大小',
+      market: isNhl ? '大小(60分)' : '大小',
       marketKey: 'total',
       side: 'over',
       label: `大 ${match.tsl.total.line}`,
@@ -365,7 +375,7 @@ export function predictMatch(match, model) {
       prob: +overProb.toFixed(4),
     },
     {
-      market: '大小',
+      market: isNhl ? '大小(60分)' : '大小',
       marketKey: 'total',
       side: 'under',
       label: `小 ${match.tsl.total.line}`,
@@ -377,7 +387,7 @@ export function predictMatch(match, model) {
 
   if (threeWay && match.tsl.moneyline.draw) {
     candidates.push({
-      market: '不讓分',
+      market: isNhl ? '不讓分(60分)' : '不讓分',
       marketKey: 'moneyline',
       side: 'draw',
       label: '和局 (法定時間)',
@@ -389,13 +399,15 @@ export function predictMatch(match, model) {
 
   for (const c of candidates) {
     c.ev = +((c.prob * c.odds - 1) * 100 * evBoost).toFixed(2);
-    // Composite recommendation score balances win probability and EV while penalizing extreme low-probability longshots
-    const longshotPenalty = c.prob < 0.38 ? (0.38 - c.prob) * 95 : 0;
+    // Value-first ranking: EV drives selection so heavily-juiced low-odds chalk (e.g. NHL +1.5 @1.34 with -6% EV)
+    // does NOT override genuinely higher-EV plays, while still penalizing extreme low-probability longshots.
+    const longshotPenalty = c.prob < 0.35 ? (0.35 - c.prob) * 80 : 0;
+    const chalkNegativeEvPenalty = c.odds < 1.55 && c.ev < 0 ? (1.55 - c.odds) * 24 : 0;
     const cappedEv = Math.min(18, Math.max(-25, c.ev));
-    c.rankScore = cappedEv * 0.6 + (c.prob - 0.5) * 65 - longshotPenalty;
+    c.rankScore = cappedEv * 1.4 + (c.prob - 0.5) * 20 - longshotPenalty - chalkNegativeEvPenalty;
   }
 
-  // Pick the top recommended TSL play
+  // Pick the top recommended play
   candidates.sort((a, b) => b.rankScore - a.rankScore);
   const bestPick = candidates[0];
 
@@ -404,16 +416,16 @@ export function predictMatch(match, model) {
   if (normAway > normHome && (!threeWay || normAway >= normDraw)) predictedWinner = 'away';
   else if (threeWay && normDraw > normHome && normDraw > normAway) predictedWinner = 'draw';
 
-  // Determine confidence tier
+  // Determine confidence tier (never give B級價值 to heavily negative-EV chalk!)
   let confidenceTier = 'C級觀望';
   let tierCode = 'C';
-  if (bestPick.ev >= 4.0 && bestPick.prob >= 0.56) {
+  if (bestPick.ev >= 4.0 && bestPick.prob >= 0.55) {
     confidenceTier = 'S級強推';
     tierCode = 'S';
-  } else if (bestPick.ev >= 1.0 && bestPick.prob >= 0.52) {
+  } else if (bestPick.ev >= 1.0 && bestPick.prob >= 0.50) {
     confidenceTier = 'A級穩健';
     tierCode = 'A';
-  } else if (bestPick.prob >= 0.53 || bestPick.ev >= -2.0) {
+  } else if (bestPick.ev >= -2.5 && bestPick.prob >= 0.44) {
     confidenceTier = 'B級價值';
     tierCode = 'B';
   }
