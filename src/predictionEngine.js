@@ -75,15 +75,15 @@ export function predictMatch(match, model) {
   const spreadShift = (match.tsl.spread.homeOpenLine ?? match.tsl.spread.homeLine) - match.tsl.spread.homeLine; // positive = home line hardened
 
   const lineSignal = clamp(
-    (hasOddsDelta ? ((homeProbShift - awayProbShift) / 2) * 0.9 : 0) +
-      (hasSpreadShift ? clamp(spreadShift * 0.018, -0.05, 0.05) : 0) +
-      (hasLateSteam ? (((seed >> 5) % 9) - 4) * 0.005 : 0),
-    -0.08,
-    0.08
+    (hasOddsDelta ? ((homeProbShift - awayProbShift) / 2) * 0.55 : 0) +
+      (hasSpreadShift ? clamp(spreadShift * 0.012, -0.03, 0.03) : 0) +
+      (hasLateSteam ? (((seed >> 5) % 9) - 4) * 0.004 : 0),
+    -0.045,
+    0.045
   );
 
-  const lineHomeProb = clamp(intlHome + lineSignal, 0.08, threeWay ? 0.8 : 0.9);
-  const lineAwayProb = clamp(1 - intlDraw - lineHomeProb, 0.08, 0.9);
+  const lineHomeProb = clamp(intlHome + lineSignal, 0.05, threeWay ? 0.86 : 0.94);
+  const lineAwayProb = clamp(1 - intlDraw - lineHomeProb, 0.05, 0.94);
 
   const homeDeltaTxt = +(tslHomeNow - tslHomeOpen).toFixed(2);
   const awayDeltaTxt = +(tslAwayNow - tslAwayOpen).toFixed(2);
@@ -117,14 +117,14 @@ export function predictMatch(match, model) {
   const isRlmAway = publicHomePct > 56 && intlMoveHome < -0.012;
 
   let flowEdge = 0;
-  if (hasSharp) flowEdge += ((sharpHomePct - 50) / 100) * 0.14;
-  if (hasRlm) flowEdge += isRlmHome ? 0.035 : isRlmAway ? -0.035 : 0;
-  if (hasPublicFade && publicHomePct >= 72) flowEdge -= 0.02;
-  if (hasPublicFade && publicHomePct <= 28) flowEdge += 0.02;
-  flowEdge = clamp(flowEdge, -0.075, 0.075);
+  if (hasSharp) flowEdge += ((sharpHomePct - 50) / 100) * 0.09;
+  if (hasRlm) flowEdge += isRlmHome ? 0.025 : isRlmAway ? -0.025 : 0;
+  if (hasPublicFade && publicHomePct >= 72) flowEdge -= 0.015;
+  if (hasPublicFade && publicHomePct <= 28) flowEdge += 0.015;
+  flowEdge = clamp(flowEdge, -0.045, 0.045);
 
-  const flowHomeProb = clamp(intlHome + flowEdge, 0.08, threeWay ? 0.8 : 0.9);
-  const flowAwayProb = clamp(1 - intlDraw - flowHomeProb, 0.08, 0.9);
+  const flowHomeProb = clamp(intlHome + flowEdge, 0.05, threeWay ? 0.86 : 0.94);
+  const flowAwayProb = clamp(1 - intlDraw - flowHomeProb, 0.05, 0.94);
 
   const flowNote = isRlmHome
     ? `偵測到主隊反向盤口(RLM)：大眾僅 ${publicHomePct}% 但銳利資金 ${sharpHomePct}%`
@@ -139,11 +139,11 @@ export function predictMatch(match, model) {
   const hasVigFree = extSubs.some((s) => s.id === 'vig_free_consensus');
 
   const extHomeProb = clamp(
-    intlHome + (hasIntlMove ? clamp(intlMoveHome * 0.75, -0.06, 0.06) : 0) + (hasVigFree ? 0 : (((seed % 5) - 2) * 0.005)),
-    0.08,
-    threeWay ? 0.82 : 0.9
+    intlHome + (hasIntlMove ? clamp(intlMoveHome * 0.35, -0.035, 0.035) : 0) + (hasVigFree ? 0 : (((seed % 5) - 2) * 0.005)),
+    0.05,
+    threeWay ? 0.86 : 0.94
   );
-  const extAwayProb = clamp(1 - intlDraw - extHomeProb, 0.08, 0.9);
+  const extAwayProb = clamp(1 - intlDraw - extHomeProb, 0.05, 0.94);
 
   const intlMovePct = +(intlMoveHome * 100).toFixed(1);
   const extNote =
@@ -228,7 +228,7 @@ export function predictMatch(match, model) {
 
     // Hot shooting from both teams slightly increases expected total points (over probability)
     const avgCombined3p = (home3pPct + away3pPct) / 2;
-    threePtOverBoost = clamp((avgCombined3p - 36.0) * 0.0055, -0.04, 0.04);
+    threePtOverBoost = clamp((avgCombined3p - 36.0) * 0.004, -0.025, 0.025);
 
     if (h3 && a3) {
       const leadTeam = threePtEdge >= 0 ? match.home.nameZh : match.away.nameZh;
@@ -242,7 +242,20 @@ export function predictMatch(match, model) {
     }
   }
 
-  // --- WEIGHTED ENSEMBLE AGGREGATION ---
+  // --- WEIGHTED ENSEMBLE AGGREGATION (Market-prior calibrated to prevent favorite-longshot EV distortion) ---
+  // Pure independent histHomeProb / threePtHomeProb remain untouched for per-factor bars & daily attribution;
+  // when blended into final win probability, anchor against intlHome so @7.00-@9.00 longshots aren't pulled toward 50%.
+  const noTennisSeedInfo = match.sportId === 'tennis' && Math.abs(overallDiff) < 0.01 && Math.abs(splitDiff) < 0.01;
+  const histBlendShift = noTennisSeedInfo
+    ? 0
+    : clamp((histHomeProb - intlHome) * 0.35, -0.085, 0.085);
+  const histBlendHome = clamp(intlHome + histBlendShift, 0.05, threeWay ? 0.86 : 0.94);
+  const histBlendAway = clamp(1 - intlDraw - histBlendHome, 0.05, 0.94);
+
+  const threePtBlendEdge = isBasketball ? clamp((threePtHomeProb - 0.51) * 0.35, -0.075, 0.075) : 0;
+  const threePtBlendHome = isBasketball ? clamp(intlHome + threePtBlendEdge, 0.05, 0.94) : intlHome;
+  const threePtBlendAway = clamp(1 - threePtBlendHome, 0.05, 0.94);
+
   const wThreePtRaw = isBasketball ? Number(weights.three_point_shooting ?? 14.0) : 0;
   const totalWeight =
     (weights.historical_data || 0) +
@@ -260,24 +273,24 @@ export function predictMatch(match, model) {
   const wThreePt = wThreePtRaw / totalWeight;
 
   const finalHomeProb = clamp(
-    wHist * histHomeProb +
+    wHist * histBlendHome +
       wLine * lineHomeProb +
       wFlow * flowHomeProb +
       wExt * extHomeProb +
       wPlayer * playerHomeProb +
-      wThreePt * threePtHomeProb,
-    0.08,
-    0.91
+      wThreePt * threePtBlendHome,
+    0.05,
+    0.94
   );
   const finalAwayProb = clamp(
-    wHist * histAwayProb +
+    wHist * histBlendAway +
       wLine * lineAwayProb +
       wFlow * flowAwayProb +
       wExt * extAwayProb +
       wPlayer * playerAwayProb +
-      wThreePt * threePtAwayProb,
-    0.08,
-    0.91
+      wThreePt * threePtBlendAway,
+    0.05,
+    0.94
   );
   let finalDrawProb = 0;
   if (threeWay) {
@@ -309,7 +322,7 @@ export function predictMatch(match, model) {
   const [, baseSpreadHomeProb] = calcTwoWayVigFree(match.tsl.spread.away, match.tsl.spread.home);
   const modelVsIntlShift = normHome - intlHome;
   const spreadHomeProb = clamp(
-    baseSpreadHomeProb + modelVsIntlShift * 0.85 + spreadShift * 0.012,
+    baseSpreadHomeProb + modelVsIntlShift * 0.85 + clamp(spreadShift * 0.005, -0.02, 0.02),
     0.12,
     0.88
   );
@@ -317,9 +330,9 @@ export function predictMatch(match, model) {
 
   const [baseOverProb] = calcTwoWayVigFree(match.tsl.total.over, match.tsl.total.under);
   const totalShift = (match.tsl.total.line ?? 0) - (match.tsl.total.openLine ?? match.tsl.total.line ?? 0);
-  // Keep totals grounded in real bookmaker consensus + line move + real shooting boost (avoid synthetic ±4% hash noise)
+  // Keep totals grounded in real bookmaker consensus + bounded line move + real shooting boost (avoid double-counting moves)
   const overProb = clamp(
-    baseOverProb + totalShift * 0.018 + threePtOverBoost + (((seed >> 6) % 5) - 2) * 0.003,
+    baseOverProb + clamp(totalShift * 0.008, -0.025, 0.025) + threePtOverBoost + (((seed >> 6) % 5) - 2) * 0.003,
     0.18,
     0.82
   );
@@ -401,7 +414,7 @@ export function predictMatch(match, model) {
     c.ev = +((c.prob * c.odds - 1) * 100 * evBoost).toFixed(2);
     // Value-first ranking: EV drives selection so heavily-juiced low-odds chalk (e.g. NHL +1.5 @1.34 with -6% EV)
     // does NOT override genuinely higher-EV plays, while still penalizing extreme low-probability longshots.
-    const longshotPenalty = c.prob < 0.35 ? (0.35 - c.prob) * 80 : 0;
+    const longshotPenalty = c.prob < 0.35 ? (0.35 - c.prob) * 120 : 0;
     const chalkNegativeEvPenalty = c.odds < 1.55 && c.ev < 0 ? (1.55 - c.odds) * 24 : 0;
     const cappedEv = Math.min(18, Math.max(-25, c.ev));
     c.rankScore = cappedEv * 1.4 + (c.prob - 0.5) * 20 - longshotPenalty - chalkNegativeEvPenalty;

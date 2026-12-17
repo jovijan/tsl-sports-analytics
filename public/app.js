@@ -105,6 +105,7 @@ async function syncLocalPreMatchArchive(data) {
 
     const existing = archive[m.id];
     const currentPickText = `${m.prediction.recommended.market} · ${m.prediction.recommended.shortLabel}`;
+    const upgradedFromPending = Boolean(existing && !existing.hasLiveBookmakerOdds && m.hasLiveBookmakerOdds);
     archive[m.id] = {
       matchId: m.id,
       espnId: m.espnId,
@@ -112,11 +113,15 @@ async function syncLocalPreMatchArchive(data) {
       eventCode: m.eventCode,
       startTime: m.startTime,
       oddsSource: m.oddsSource,
-      firstArchivedAt: existing?.firstArchivedAt || nowTaipei,
+      hasLiveBookmakerOdds: Boolean(m.hasLiveBookmakerOdds),
+      firstArchivedAt: upgradedFromPending || !existing?.firstArchivedAt ? nowTaipei : existing.firstArchivedAt,
       archivedAt: nowTaipei,
       archivedAtMs: nowMs,
-      initialPick: existing?.initialPick || currentPickText,
-      initialOdds: existing?.initialOdds ?? m.prediction.recommended.odds,
+      initialPick: upgradedFromPending || !existing?.initialPick ? currentPickText : existing.initialPick,
+      initialOdds:
+        upgradedFromPending || existing?.initialOdds == null
+          ? m.prediction.recommended.odds
+          : existing.initialOdds,
       tsl: m.tsl,
       international: m.international,
       prediction: {
@@ -339,7 +344,7 @@ function renderSourceStrip() {
       <span style="color:var(--ink-secondary)">${esc(st.tslDirectMessage)}</span>
     </div>
     <div class="mono" style="font-size:0.76rem;color:var(--ink-muted)">
-      上次更新：${esc(st.lastSyncTaipei || '初始化中')} (每 10 分鐘自動同步)
+      上次更新：${esc(st.lastSyncTaipei || '初始化中')} (每 12 小時自動同步：00:00 / 12:00)
     </div>
   `;
 }
@@ -1197,7 +1202,7 @@ function renderYesterdayTab() {
         ${
           selFSport !== 'all'
             ? `「${esc(allowedSports[selFSport]?.nameZh)}」於此區間尚無完賽場次，每日 00:00 若昨日無完賽將自動維持既有專屬權重。`
-            : '此區間尚無已結束賽事，待比賽結束後將每 10 分鐘自動更新統計。'
+            : '此區間尚無已結束賽事，待比賽結束後將每 12 小時自動更新統計（或手動點「立即同步賠率」）。'
         }
       </div>`
     : factorList
@@ -1244,7 +1249,7 @@ function renderYesterdayTab() {
 
   const tbodyEl = document.getElementById('yesterday-table-body');
   if (activeMatches.length === 0) {
-    tbodyEl.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--ink-muted);padding:20px">此區間目前尚無已結束比賽，系統每 10 分鐘自動同步最新完賽結果。</td></tr>`;
+    tbodyEl.innerHTML = `<tr><td colspan="9" style="text-align:center;color:var(--ink-muted);padding:20px">此區間目前尚無已結束比賽，系統每 12 小時自動同步（00:00 / 12:00），亦可手動點「立即同步賠率」。</td></tr>`;
     return;
   }
 
@@ -1650,7 +1655,7 @@ function renderOddsTab() {
   document.getElementById('source-health-panel').innerHTML = `
     <div><strong>國際莊家賠率直連：</strong>${esc(syncStatus.tslDirectMessage)}</div>
     <div><strong>多莊家即時盤口通道：</strong>足球優先直連 <strong>Bet365</strong>、NHL 美國冰球（法定時間三向含和局）與網球直連 <strong>Unibet (Kambi)</strong>、NBA／其他盤口直連 <strong>DraftKings</strong>，同步整合 ESPN 傷兵名單與 Matchup Predictor</div>
-    <div><strong>定期排程機制：</strong>每 ${scheduler.oddsRefreshIntervalMinutes} 分鐘自動更新賠率變化與預測；每日 00:00 (台北時間) 自動結算昨日賽果並依各球種獨立滾動調參（每日僅套用一次）</div>
+    <div><strong>定期排程機制：</strong>每 ${scheduler.oddsRefreshIntervalHours || 12} 小時（台北時間每日 00:00 與 12:00）自動更新賠率變化與預測，亦可隨時手動點「立即同步賠率」；每日 00:00 自動結算昨日賽果並依各球種獨立滾動調參（每日僅套用一次）</div>
     <div><strong>嚴格排除之非分析球種：</strong>${(syncStatus.excludedSportsExamples || []).map(esc).join('、')} (不納入賽事表與模型運算)</div>
   `;
 

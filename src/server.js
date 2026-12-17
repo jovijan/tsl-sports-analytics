@@ -54,7 +54,9 @@ function getNextMidnightTaipeiInfo() {
     remainingSeconds: remainingSec,
     countdownText: `${remH}:${remM}:${remS}`,
     scheduleCron: '0 0 * * * (Asia/Taipei 每日上午 00:00)',
-    oddsRefreshIntervalMinutes: 10,
+    oddsScheduleCron: '0 0,12 * * * (Asia/Taipei 每 12 小時：00:00 / 12:00)',
+    oddsRefreshIntervalHours: 12,
+    oddsRefreshIntervalMinutes: 720,
   };
 }
 
@@ -321,17 +323,17 @@ cron.schedule(
   { timezone: TIMEZONE }
 );
 
-// Schedule 2: Periodic odds movement & prediction refresh every 10 minutes
+// Schedule 2: Periodic odds movement & prediction refresh every 12 hours (12:00 Asia/Taipei; 00:00 runs via Schedule 1)
 cron.schedule(
-  '*/10 * * * *',
+  '0 12 * * *',
   async () => {
     if (isSyncing) return;
     isSyncing = true;
     try {
-      console.log('[Cron 10m] Syncing live odds & predictions...');
+      console.log('[Cron 12h] Syncing live odds & predictions (12:00 Asia/Taipei)...');
       await syncLiveDataAndPredictions(state);
     } catch (err) {
-      console.error('[Cron 10m] Sync failed:', err);
+      console.error('[Cron 12h] Sync failed:', err);
     } finally {
       isSyncing = false;
     }

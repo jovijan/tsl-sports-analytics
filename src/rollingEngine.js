@@ -61,9 +61,13 @@ export function archivePreMatchPredictions(state) {
 
     const existing = state.predictionArchive[m.id];
     const currentPickText = `${m.prediction.recommended.market} · ${m.prediction.recommended.shortLabel}`;
-    const initialPick = existing?.initialPick || currentPickText;
-    const initialOdds = existing?.initialOdds ?? m.prediction.recommended.odds;
-    const firstArchivedAt = existing?.firstArchivedAt || nowTaipei;
+    const upgradedFromPending = Boolean(existing && !existing.hasLiveBookmakerOdds && m.hasLiveBookmakerOdds);
+    const initialPick = upgradedFromPending || !existing?.initialPick ? currentPickText : existing.initialPick;
+    const initialOdds =
+      upgradedFromPending || existing?.initialOdds == null
+        ? m.prediction.recommended.odds
+        : existing.initialOdds;
+    const firstArchivedAt = upgradedFromPending || !existing?.firstArchivedAt ? nowTaipei : existing.firstArchivedAt;
 
     state.predictionArchive[m.id] = {
       matchId: m.id,
@@ -72,6 +76,7 @@ export function archivePreMatchPredictions(state) {
       eventCode: m.eventCode,
       startTime: m.startTime,
       oddsSource: m.oddsSource,
+      hasLiveBookmakerOdds: Boolean(m.hasLiveBookmakerOdds),
       firstArchivedAt,
       archivedAt: nowTaipei,
       archivedAtMs: nowMs,
