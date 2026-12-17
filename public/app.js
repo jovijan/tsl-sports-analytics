@@ -1651,10 +1651,14 @@ function renderEvolutionChart(history, factorMeta, sportId, sportZh) {
 
 // --- TAB 4: Odds Movement & Bookmaker Comparison ---
 function renderOddsTab() {
-  const { syncStatus, scheduler, oddsAlerts } = appState.data;
+  const { syncStatus, scheduler, oddsAlerts, cloudStorage } = appState.data;
+  const cloudStatusHtml = cloudStorage?.enabled
+    ? `<span style="color:var(--brand-emerald);font-weight:700">✓ ${esc(cloudStorage.providerLabel)}</span>${cloudStorage.lastSyncedAt ? `（最近同步 ${esc(cloudStorage.lastSyncedAt)}）` : ''}${cloudStorage.lastError ? ` <span style="color:var(--brand-crimson)">錯誤：${esc(cloudStorage.lastError)}</span>` : ''}`
+    : `<span style="color:var(--brand-amber);font-weight:700">⚠ ${esc(cloudStorage?.providerLabel || '僅本機暫存')}</span>`;
   document.getElementById('source-health-panel').innerHTML = `
     <div><strong>國際莊家賠率直連：</strong>${esc(syncStatus.tslDirectMessage)}</div>
     <div><strong>多莊家即時盤口通道：</strong>足球優先直連 <strong>Bet365</strong>、NHL 美國冰球（法定時間三向含和局）與網球直連 <strong>Unibet (Kambi)</strong>、NBA／其他盤口直連 <strong>DraftKings</strong>，同步整合 ESPN 傷兵名單與 Matchup Predictor</div>
+    <div><strong>雲端永久存檔狀態：</strong>${cloudStatusHtml}</div>
     <div><strong>定期排程機制：</strong>每 ${scheduler.oddsRefreshIntervalHours || 12} 小時（台北時間每日 00:00 與 12:00）自動更新賠率變化與預測，亦可隨時手動點「立即同步賠率」；每日 00:00 自動結算昨日賽果並依各球種獨立滾動調參（每日僅套用一次）</div>
     <div><strong>嚴格排除之非分析球種：</strong>${(syncStatus.excludedSportsExamples || []).map(esc).join('、')} (不納入賽事表與模型運算)</div>
   `;

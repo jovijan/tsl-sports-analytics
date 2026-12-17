@@ -23,3 +23,25 @@ npm start
 ```
 
 預設啟動於 `http://localhost:3000`。
+
+## 免費 24 小時不休眠＋雲端永久存檔設定（Render Free 方案一）
+
+為避免 Render 免費方案重啟時清空 `data/state.json`（賽前封存預測與各球種獨立權重），系統內建支援兩種 **免費雲端永久存檔**（擇一設定於 Render → **Environment** 環境變數即可）：
+
+### 選項 A：Upstash Redis（免費、速度最快・推薦）
+1. 至 https://console.upstash.com 免費建立一個 Redis 資料庫（Free 方案每月 50 萬次請求免費）。
+2. 在 Render 服務的 **Environment** 新增兩個環境變數：
+   - `UPSTASH_REDIS_REST_URL`：貼上 Upstash 的 REST URL
+   - `UPSTASH_REDIS_REST_TOKEN`：貼上 Upstash 的 REST Token
+
+### 選項 B：GitHub 私有 Gist（免另註冊帳號）
+1. 至 https://gist.github.com 建立一個 **Secret Gist**，檔名填 `tsl-sports-analytics-state.json`，內容填 `{}`，複製網址尾端的 Gist ID。
+2. 至 GitHub Settings → Developer settings → Personal access tokens 建立僅勾選 `gist` 權限的 Token。
+3. 在 Render 服務的 **Environment** 新增兩個環境變數：
+   - `GITHUB_GIST_ID`：貼上剛剛的 Gist ID
+   - `GITHUB_GIST_TOKEN`：貼上剛剛的 Token
+
+### 24 小時防休眠（Ping `/health`）
+- 本專案已內建 GitHub Actions 定時喚醒排程（`.github/workflows/keepalive.yml`，預設每 10 分鐘 ping `https://tsl-sports-analytics.onrender.com/health`；若您的 Render 網址不同，可於 GitHub 倉庫 **Settings → Secrets and variables → Actions → Variables** 新增 `RENDER_URL`）。
+- 若需更精準的固定間隔，亦可搭配免費的 **UptimeRobot** 或 **cron-job.org** 每 10～14 分鐘 ping 一次 `https://您的網址.onrender.com/health`。
+

@@ -19,7 +19,15 @@ import {
   syncLiveDataAndPredictions,
   updateWeightsManually,
 } from './rollingEngine.js';
-import { getTaipeiDateString, getTaipeiTimeLabel, loadState, saveState } from './store.js';
+import {
+  flushCloudSave,
+  getCloudStorageStatus,
+  getTaipeiDateString,
+  getTaipeiTimeLabel,
+  hydrateStateFromCloud,
+  loadState,
+  saveState,
+} from './store.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PUBLIC_DIR = path.resolve(__dirname, '../public');
@@ -60,9 +68,16 @@ function getNextMidnightTaipeiInfo() {
   };
 }
 
-// GET /health — Cloud hosting health check endpoint
+// GET /health — Cloud hosting health check & keep-alive ping endpoint
 app.get('/health', (req, res) => {
-  res.json({ ok: true, time: getTaipeiTimeLabel(new Date()), matches: (state.matches || []).length });
+  res.json({
+    ok: true,
+    time: getTaipeiTimeLabel(new Date()),
+    matches: (state.matches || []).length,
+    epoch: state.model?.epoch ?? 0,
+    archivedPredictions: Object.keys(state.predictionArchive || {}).length,
+    cloudStorage: getCloudStorageStatus(),
+  });
 });
 
 // GET /api/overview — Full state payload for the UI
@@ -76,6 +91,7 @@ app.get('/api/overview', (req, res) => {
     sportDefaultWeights: SPORT_DEFAULT_WEIGHTS,
     tslRules: TSL_RULES,
     scheduler: getNextMidnightTaipeiInfo(),
+    cloudStorage: getCloudStorageStatus(),
     syncStatus: state.syncStatus,
     isSyncing,
     archivedPredictionsCount: archivedIds.length,
@@ -341,16 +357,17 @@ cron.schedule(
   { timezone: TIMEZONE }
 );
 
-// Initial startup bootstrap
+// Initial startup bootstrap: hydrate durable weights & pre-match archive from cloud BEFORE live sync
 async function bootstrap() {
   isSyncing = true;
   try {
-    console.log('[Server] Bootstrapping initial live matches & completed results (yesterday + today finished)...');
+    console.log('[Server] Bootstrapping cloud persistent state, live matches & completed results...');
+    await hydrateStateFromCloud(state);
     await syncLiveDataAndPredictions(state);
     const yCount = state.yesterday?.matches?.length || 0;
     const tFinCount = state.yesterday?.todayFinished?.matches?.length || 0;
     console.log(
-      `[Server] Ready: ${state.matches.length} live/upcoming matches across 5 allowed sports, ${yCount} yesterday + ${tFinCount} today finished matches.`
+      `[Server] Ready: ${state.matches.length} live/upcoming matches across 5 allowed sports, ${yCount} yesterday + ${tFinCount} today finished matches, cloud=${getCloudStorageStatus().provider}.`
     );
   } catch (err) {
     console.error('[Server] Bootstrap error:', err);
@@ -359,7 +376,18 @@ async function bootstrap() {
   }
 }
 
-app.listen(PORT, '0.0.0.0', () => {
+const server = app.listen(PORT, '0.0.0.0', () => {
   console.log(`[TSL Analytics] Server listening on http://localhost:${PORT}`);
   bootstrap();
 });
+
+for (const sig of ['SIGTERM', 'SIGINT']) {
+  process.on(sig, async () => {
+    console.log(`[Server] Received ${sig}, flushing cloud persistent state...`);
+    try {
+      await flushCloudSave();
+    } catch {}
+    server.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 3000).unref();
+  });
+}

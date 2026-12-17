@@ -14,7 +14,50 @@ import {
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const DATA_DIR = path.resolve(__dirname, '../data');
-const STATE_FILE = path.join(DATA_DIR, 'state.json');
+const STATE_FILE = process.env.STATE_FILE_PATH
+  ? path.resolve(process.env.STATE_FILE_PATH)
+  : path.join(DATA_DIR, 'state.json');
+
+const CLOUD_TIMEOUT_MS = 8000;
+const UPSTASH_KEY = process.env.UPSTASH_REDIS_KEY || 'tsl_sports_analytics:state:v3';
+const GIST_FILENAME = process.env.GITHUB_GIST_FILE || 'tsl-sports-analytics-state.json';
+
+const cloudMeta = {
+  lastSyncedAt: null,
+  lastHydratedAt: null,
+  lastError: null,
+};
+
+let pendingCloudPayload = null;
+let cloudUploadPromise = null;
+let cloudDebounceTimer = null;
+
+function detectCloudProvider() {
+  if (process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN) {
+    return 'upstash_redis';
+  }
+  if (process.env.GITHUB_GIST_TOKEN && process.env.GITHUB_GIST_ID) {
+    return 'github_gist';
+  }
+  return 'local_only';
+}
+
+export function getCloudStorageStatus() {
+  const provider = detectCloudProvider();
+  const labels = {
+    upstash_redis: 'Upstash Redis（免費雲端永久存檔）',
+    github_gist: 'GitHub 私有 Gist（免費雲端永久存檔）',
+    local_only: '僅本機暫存（Render 重啟將重置，可設定環境變數啟用雲端永久存檔）',
+  };
+  return {
+    provider,
+    providerLabel: labels[provider],
+    enabled: provider !== 'local_only',
+    lastHydratedAt: cloudMeta.lastHydratedAt,
+    lastSyncedAt: cloudMeta.lastSyncedAt,
+    lastError: cloudMeta.lastError,
+  };
+}
 
 export function getTaipeiDateString(offsetDays = 0) {
   const now = new Date();
@@ -273,37 +316,238 @@ export function ensurePerSportModelState(state) {
 
 export function loadState() {
   try {
-    if (!fs.existsSync(DATA_DIR)) {
-      fs.mkdirSync(DATA_DIR, { recursive: true });
+    const dir = path.dirname(STATE_FILE);
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
     }
     if (!fs.existsSync(STATE_FILE)) {
       const initial = createInitialState();
-      saveState(initial);
+      saveLocalFileOnly(initial);
       return initial;
     }
     const raw = fs.readFileSync(STATE_FILE, 'utf-8');
     const parsed = JSON.parse(raw);
     if (!parsed || !parsed.model || (!parsed.model.weights && !parsed.model.weightsBySport)) {
       const initial = createInitialState();
-      saveState(initial);
+      saveLocalFileOnly(initial);
       return initial;
     }
     return ensurePerSportModelState(parsed);
   } catch (err) {
     console.error('[Store] Failed to load state, recreating:', err.message);
     const initial = createInitialState();
-    saveState(initial);
+    saveLocalFileOnly(initial);
     return initial;
   }
 }
 
-export function saveState(state) {
-  if (!fs.existsSync(DATA_DIR)) {
-    fs.mkdirSync(DATA_DIR, { recursive: true });
+function buildCloudPayload(state) {
+  return {
+    version: state.version || 3,
+    savedAt: new Date().toISOString(),
+    savedAtTaipei: getTaipeiTimeLabel(new Date()),
+    model: state.model,
+    predictionArchive: state.predictionArchive || {},
+    tslOverrides: state.tslOverrides || {},
+    oddsAlerts: (state.oddsAlerts || []).slice(0, 20),
+  };
+}
+
+async function fetchWithTimeout(url, options = {}, timeoutMs = CLOUD_TIMEOUT_MS) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function readCloudSnapshot() {
+  const provider = detectCloudProvider();
+  if (provider === 'upstash_redis') {
+    const baseUrl = process.env.UPSTASH_REDIS_REST_URL.replace(/\/+$/, '');
+    const res = await fetchWithTimeout(`${baseUrl}/get/${encodeURIComponent(UPSTASH_KEY)}`, {
+      headers: { Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}` },
+    });
+    if (!res.ok) throw new Error(`Upstash GET HTTP ${res.status}`);
+    const body = await res.json();
+    if (!body || body.result == null) return null;
+    return typeof body.result === 'string' ? JSON.parse(body.result) : body.result;
+  }
+
+  if (provider === 'github_gist') {
+    const gistId = process.env.GITHUB_GIST_ID.trim();
+    const res = await fetchWithTimeout(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      headers: {
+        Authorization: `Bearer ${process.env.GITHUB_GIST_TOKEN.trim()}`,
+        Accept: 'application/vnd.github+json',
+        'User-Agent': 'TSL-Sports-Analytics/1.0',
+      },
+    });
+    if (!res.ok) throw new Error(`GitHub Gist GET HTTP ${res.status}`);
+    const gist = await res.json();
+    const fileObj = gist?.files?.[GIST_FILENAME] || Object.values(gist?.files || {})[0];
+    if (!fileObj) return null;
+    let content = fileObj.content;
+    if (fileObj.truncated && fileObj.raw_url) {
+      const rawRes = await fetchWithTimeout(fileObj.raw_url);
+      if (rawRes.ok) content = await rawRes.text();
+    }
+    if (!content || !content.trim()) return null;
+    return JSON.parse(content);
+  }
+
+  return null;
+}
+
+async function writeCloudSnapshot(payload) {
+  const provider = detectCloudProvider();
+  if (provider === 'local_only') return false;
+  const serialized = JSON.stringify(payload);
+
+  if (provider === 'upstash_redis') {
+    const baseUrl = process.env.UPSTASH_REDIS_REST_URL.replace(/\/+$/, '');
+    const res = await fetchWithTimeout(baseUrl, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${process.env.UPSTASH_REDIS_REST_TOKEN}`,
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(['SET', UPSTASH_KEY, serialized]),
+    });
+    if (!res.ok) throw new Error(`Upstash SET HTTP ${res.status}`);
+    cloudMeta.lastSyncedAt = getTaipeiTimeLabel(new Date());
+    cloudMeta.lastError = null;
+    return true;
+  }
+
+  if (provider === 'github_gist') {
+    const gistId = process.env.GITHUB_GIST_ID.trim();
+    const res = await fetchWithTimeout(`https://api.github.com/gists/${encodeURIComponent(gistId)}`, {
+      method: 'PATCH',
+      headers: {
+        Authorization: `Bearer ${process.env.GITHUB_GIST_TOKEN.trim()}`,
+        Accept: 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+        'User-Agent': 'TSL-Sports-Analytics/1.0',
+      },
+      body: JSON.stringify({
+        files: {
+          [GIST_FILENAME]: { content: serialized },
+        },
+      }),
+    });
+    if (!res.ok) throw new Error(`GitHub Gist PATCH HTTP ${res.status}`);
+    cloudMeta.lastSyncedAt = getTaipeiTimeLabel(new Date());
+    cloudMeta.lastError = null;
+    return true;
+  }
+
+  return false;
+}
+
+async function drainCloudUpload() {
+  if (cloudUploadPromise) return cloudUploadPromise;
+  cloudUploadPromise = (async () => {
+    while (pendingCloudPayload) {
+      const next = pendingCloudPayload;
+      pendingCloudPayload = null;
+      try {
+        await writeCloudSnapshot(next);
+      } catch (err) {
+        cloudMeta.lastError = err.message;
+        console.error('[CloudStore] Sync error:', err.message);
+      }
+    }
+  })();
+  try {
+    await cloudUploadPromise;
+  } finally {
+    cloudUploadPromise = null;
+  }
+}
+
+function queueCloudSave(state) {
+  if (detectCloudProvider() === 'local_only') return;
+  pendingCloudPayload = buildCloudPayload(state);
+  if (cloudDebounceTimer) clearTimeout(cloudDebounceTimer);
+  cloudDebounceTimer = setTimeout(() => {
+    cloudDebounceTimer = null;
+    drainCloudUpload();
+  }, 400);
+}
+
+export async function flushCloudSave() {
+  if (cloudDebounceTimer) {
+    clearTimeout(cloudDebounceTimer);
+    cloudDebounceTimer = null;
+  }
+  if (pendingCloudPayload || cloudUploadPromise) {
+    await drainCloudUpload();
+  }
+}
+
+export async function hydrateStateFromCloud(state) {
+  const provider = detectCloudProvider();
+  if (provider === 'local_only') return false;
+  try {
+    const snapshot = await readCloudSnapshot();
+    if (!snapshot || !snapshot.model) {
+      console.log(`[CloudStore] Connected to ${provider}, no existing cloud snapshot yet — will initialize on next save.`);
+      queueCloudSave(state);
+      return false;
+    }
+
+    // Merge durable state cleanly (preferring cloud snapshot on fresh Render boot)
+    if ((snapshot.version || 1) >= 3) {
+      state.version = snapshot.version;
+      state.model = snapshot.model;
+    }
+    if (snapshot.predictionArchive && typeof snapshot.predictionArchive === 'object') {
+      state.predictionArchive = {
+        ...snapshot.predictionArchive,
+        ...(state.predictionArchive || {}),
+      };
+    }
+    if (snapshot.tslOverrides && typeof snapshot.tslOverrides === 'object') {
+      state.tslOverrides = {
+        ...snapshot.tslOverrides,
+        ...(state.tslOverrides || {}),
+      };
+    }
+    if (Array.isArray(snapshot.oddsAlerts) && snapshot.oddsAlerts.length > 0 && (state.oddsAlerts || []).length === 0) {
+      state.oddsAlerts = snapshot.oddsAlerts;
+    }
+
+    ensurePerSportModelState(state);
+    saveLocalFileOnly(state);
+    cloudMeta.lastHydratedAt = getTaipeiTimeLabel(new Date());
+    cloudMeta.lastError = null;
+    console.log(
+      `[CloudStore] Hydrated from ${provider}: Epoch #${state.model.epoch}, ${Object.keys(state.predictionArchive || {}).length} archived pre-match predictions.`
+    );
+    return true;
+  } catch (err) {
+    cloudMeta.lastError = err.message;
+    console.error(`[CloudStore] Failed to hydrate from ${provider}:`, err.message);
+    return false;
+  }
+}
+
+function saveLocalFileOnly(state) {
+  const dir = path.dirname(STATE_FILE);
+  if (!fs.existsSync(dir)) {
+    fs.mkdirSync(dir, { recursive: true });
   }
   const tmpFile = `${STATE_FILE}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(state, null, 2), 'utf-8');
   fs.renameSync(tmpFile, STATE_FILE);
+}
+
+export function saveState(state) {
+  saveLocalFileOnly(state);
+  queueCloudSave(state);
 }
 
 export function getFactorMeta() {
